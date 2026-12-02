@@ -1,8 +1,7 @@
 /**
  * Mesin Komunikasi Peladen Lentera ID (Mode Cepat + Streaming + Deteksi Model Otomatis)
  * - Produksi: seluruh permintaan diteruskan lewat Cloudflare Worker (ENGINE_PROXY_URL).
- * - Lokal: memakai LOCAL_GEMINI_API_KEY dari js/env.js dengan prioritas model tercepat
- *   (gemini-2.5-flash-lite / gemini-2.5-flash tanpa delay thinking) dan SSE streaming.
+ * - Mata pelajaran dikunci ke Bahasa Indonesia (EYD V & KBBI).
  */
 window.LenteraEngine = (function () {
   var CFG = window.LENTERA_CONFIG;
@@ -25,11 +24,11 @@ window.LenteraEngine = (function () {
   var discoveredModels = null;
 
   var DEFAULT_MODELS = [
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
     "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
-    "gemini-3.0-flash",
-    "gemini-3-flash-preview",
-    "gemini-flash-latest"
+    "gemini-2.5-flash"
   ];
 
   function loadPreferredTarget() {
@@ -132,7 +131,6 @@ window.LenteraEngine = (function () {
 
   function buildFastPayload(payload, kind, model) {
     var genCfg = Object.assign({}, (payload && payload.generationConfig) || {});
-    // Matikan delay thinking pada keluarga gemini-2.5 agar balasan obrolan super cepat (< 1.5 detik)
     if (/gemini-2\.5/i.test(model) && !genCfg.thinkingConfig) {
       genCfg.thinkingConfig = { thinkingBudget: 0 };
     }
@@ -350,7 +348,6 @@ window.LenteraEngine = (function () {
     var errors = [];
     var wantStream = typeof onChunk === "function";
 
-    // 1. Jalur super cepat: langsung pakai pasangan endpoint + model yg sudah terbukti berhasil
     if (preferredLocalTarget) {
       var fastRes = wantStream
         ? await tryStreamTarget(preferredLocalTarget.kind, preferredLocalTarget.model, requestBody, apiKey, onChunk)
@@ -365,7 +362,6 @@ window.LenteraEngine = (function () {
       savePreferredTarget(null);
     }
 
-    // 2. Coba daftar model cepat
     for (var i = 0; i < models.length; i++) {
       var model = models[i];
       for (var k = 0; k < kinds.length; k++) {
@@ -388,7 +384,6 @@ window.LenteraEngine = (function () {
       }
     }
 
-    // 3. Fallback deteksi model aktif terbaru
     var liveModels = await discoverAvailableStudioModels(apiKey);
     for (var d = 0; d < liveModels.length; d++) {
       var dm = liveModels[d];
@@ -436,7 +431,7 @@ window.LenteraEngine = (function () {
       throw new Error((STR && STR.chat && STR.chat.needGoogle) || "Masuk dengan akun Google diperlukan.");
     }
 
-    var preferredModel = (Array.isArray(CFG.ENGINE_MODELS) && CFG.ENGINE_MODELS[0]) || "gemini-2.5-flash-lite";
+    var preferredModel = (Array.isArray(CFG.ENGINE_MODELS) && CFG.ENGINE_MODELS[0]) || "gemini-3.5-flash-lite";
 
     var res;
     try {
@@ -450,7 +445,7 @@ window.LenteraEngine = (function () {
           model: preferredModel,
           payload: buildFastPayload(requestBody, "studio", preferredModel)
         })
-      }, 18000);
+      }, 26000);
     } catch (netErr) {
       consecutiveFailures += 1;
       if (consecutiveFailures >= 4) circuitOpenUntil = Date.now() + 10000;
@@ -467,6 +462,7 @@ window.LenteraEngine = (function () {
       }
       var err = new Error(data.error || ("Kendala peladen HTTP " + res.status + "."));
       err.status = res.status;
+      err.code = data.code || "";
       err.quota = data.quota || null;
       throw err;
     }
@@ -486,11 +482,61 @@ window.LenteraEngine = (function () {
       .trim();
   }
 
-  async function sendChat(historyMessages, idToken, subjectId, onChunk) {
+  function parseSuggestions(rawText) {
+    var text = cleanOutputText(rawText);
+    if (!text) return { text: "", suggestions: [] };
+
+    var lines = text.split(/\r?\n/);
+    var saranLineIdx = -1;
+    var saranPayload = "";
+
+    for (var i = lines.length - 1; i >= 0; i--) {
+      var line = lines[i].trim();
+      var m = line.match(/^(?:\*\*)?SARAN(?:\*\*)?\s*:\s*(.*)$/i);
+      if (m) {
+        saranLineIdx = i;
+        saranPayload = m[1] || "";
+        break;
+      }
+    }
+
+    if (saranLineIdx === -1) {
+      return { text: text, suggestions: [] };
+    }
+
+    // Potong baris SARAN: dan segala teks yang mungkin muncul setelahnya
+    var mainLines = lines.slice(0, saranLineIdx).filter(function (ln) {
+      return !/^\s*(?:\*\*)?SARAN(?:\*\*)?\s*:/i.test(ln);
+    });
+    var mainText = mainLines.join("\n").trim();
+
+    var parts = saranPayload
+      .split("|")
+      .map(function (item) {
+        return item
+          .replace(/^\s*(?:[-*\u2022]|\d+[.)])\s*/, "")
+          .replace(/^\*\*|\*\*$/g, "")
+          .trim();
+      })
+      .filter(function (item) { return item.length > 0; });
+
+    var validSuggestions = parts.length === 3 ? parts : [];
+    return { text: mainText, suggestions: validSuggestions };
+  }
+
+  async function sendChat(historyMessages, idToken, subjectId, onChunk, toneMode) {
     var recent = (historyMessages || []).slice(-10);
     var lastUserMsg = recent.length ? recent[recent.length - 1].text : "";
-    var subjectLabel = window.LenteraContent ? window.LenteraContent.getSubjectName(subjectId || "indonesia") : "Umum";
-    var cacheKey = "chat:" + subjectLabel + ":" + recent.length + ":" + String(lastUserMsg).trim().toLowerCase().slice(0, 120);
+    var prevContextMsg = recent.length > 1 ? recent[recent.length - 2].text : "";
+    var selectedTone = toneMode === "baku" ? "baku" : "santai";
+    var cacheKey = [
+      "chat",
+      "indonesia",
+      selectedTone,
+      recent.length,
+      String(prevContextMsg).trim().toLowerCase().slice(0, 60),
+      String(lastUserMsg).trim().toLowerCase().slice(0, 120)
+    ].join(":");
 
     var cached = getCached(cacheKey);
     if (cached) return { text: cached, quota: lastQuota, fromCache: true };
@@ -502,13 +548,20 @@ window.LenteraEngine = (function () {
       };
     }));
 
-    var systemText = CFG.SYSTEM_PROMPT + "\nKonteks mata kuliah aktif: " + subjectLabel + ".";
+    var toneInstruction = selectedTone === "baku"
+      ? "Gunakan ragam bahasa baku yang lebih formal, sistematis, dan terstruktur. Ketepatan materi dan kaidah EYD V/KBBI tetap sama."
+      : "Gunakan gaya santai yang komunikatif, natural, ramah, dan mudah dipahami. Tetap patuhi EYD V dan ketepatan materi KBBI.";
+    var systemText = [
+      CFG.SYSTEM_PROMPT,
+      "Mata pelajaran aktif (terkunci): Bahasa Indonesia (EYD V & KBBI).",
+      "Mode gaya komunikasi aktif: " + selectedTone + ". " + toneInstruction
+    ].join("\n");
 
     var res = await enqueue(function () {
       return callBackend({
         systemInstruction: { parts: [{ text: systemText }] },
         contents: contents,
-        generationConfig: { temperature: 0.65, maxOutputTokens: 1024 }
+        generationConfig: { temperature: 0.65, maxOutputTokens: 2048 }
       }, idToken, onChunk);
     });
 
@@ -534,13 +587,8 @@ window.LenteraEngine = (function () {
   }
 
   async function generateQuestions(opts, idToken) {
-    var subjectId = (opts && opts.subject) || "indonesia";
-    var fallbackSubject = (opts && opts.fallbackSubject) || "indonesia";
     var difficulty = (opts && opts.difficulty) || "sedang";
-    var count = Math.max(4, Math.min(15, Number(opts && opts.count) || 10));
-    var chatContext = String((opts && opts.chatContext) || "").trim();
-    var effectiveSubj = subjectId === "chat" ? fallbackSubject : subjectId;
-    var subjectName = window.LenteraContent ? window.LenteraContent.getSubjectName(effectiveSubj) : "Bahasa Indonesia";
+    var count = Math.max(1, Math.min(10, Number(opts && opts.count) || 10));
 
     var hasProxy = Boolean(getProxyUrl() && idToken);
     var hasLocalKey = isLocalDevHost() && Boolean(getLocalGeminiKey());
@@ -548,33 +596,32 @@ window.LenteraEngine = (function () {
       return { items: [], usedFallback: true };
     }
 
-    var cacheKey = "qgen:" + subjectId + ":" + effectiveSubj + ":" + difficulty + ":" + count + ":" + chatContext.slice(-180);
+    var batchKey = String((opts && opts.batchKey) || "single");
+    var onlyMcq = Boolean(opts && opts.onlyMcq);
+    var questionTypes = onlyMcq ? '"mcq"|"tf"' : '"mcq"|"tf"|"arrange"|"guess"';
+    var avoidPrompts = Array.isArray(opts && opts.avoidPrompts) ? opts.avoidPrompts : [];
+    var cacheKey = "qgen:indonesia:" + difficulty + ":" + count + ":" + (onlyMcq ? "mcq" : "mixed") + ":" + batchKey;
     var cached = getCached(cacheKey);
     if (cached) return { items: cached.slice(), usedFallback: false };
 
-    var langRule = effectiveSubj === "inggris"
-      ? "Write all prompts, options, and explanations in clear academic English."
-      : "Tulis seluruh soal, opsi, dan penjelasan dalam Bahasa Indonesia baku sesuai EYD V.";
-
-    var extraRule = "Jangan gunakan sintaks LaTeX mentah seperti \\frac, \\land, atau \\text; tulis rumus dengan simbol matematika Unicode yang rapi dan mudah dibaca.";
-    if (effectiveSubj === "pemrograman") extraRule += " Bungkus kode singkat dengan tanda backtick (`kode`).";
-
-    var sourceBlock = chatContext
-      ? (
-        "WAJIB KETAT: Buat SELURUH " + count + " soal HANYA dari topik, konsep, istilah, contoh, rumus, atau penjelasan yang benar-benar ada pada transkrip percakapan berikut. " +
-        "DILARANG KERAS mencampur mata kuliah lain atau materi di luar isi percakapan ini.\n" +
-        "Transkrip percakapan:\n---\n" + chatContext.slice(0, 4200) + "\n---"
-      )
-      : ("Mata kuliah: " + subjectName + ". Tingkat kesulitan: " + difficulty + ".");
+    var langRule = "Tulis seluruh soal, opsi, dan penjelasan dalam Bahasa Indonesia baku sesuai EYD V.";
+    var typeRule = onlyMcq
+      ? "Gunakan hanya tipe mcq atau tf. Untuk mcq gunakan tepat 4 opsi; untuk tf gunakan tepat 2 opsi Benar/Salah."
+      : "Gunakan tipe mcq, tf, arrange, atau guess sesuai bentuk soal.";
+    var extraRule = "Jangan gunakan sintaks LaTeX mentah; tulis contoh dan istilah kebahasaan dengan jelas. Gunakan konteks EYD V dan KBBI tanpa mengarang rujukan.";
+    var sourceBlock = "Materi: Bahasa Indonesia. Tingkat kesulitan: " + difficulty + ". Fokus pada ejaan, tanda baca, kata baku, bentuk kata, kalimat efektif, dan kaidah kebahasaan.";
 
     var prompt = [
-      "Buat tepat " + count + " butir soal edukatif yang akurat, relevan, dan variatif.",
+      "Buat tepat " + count + " butir soal edukatif Bahasa Indonesia yang akurat, relevan, dan variatif.",
+      "Batch identitas: " + batchKey + ". Buat variasi soal yang berbeda dari batch lain.",
+      avoidPrompts.length ? ("Hindari pengulangan pokok pertanyaan berikut: " + avoidPrompts.slice(-30).join(" | ")) : "Hindari soal yang mengulang gagasan yang sama.",
       sourceBlock,
       langRule,
+      typeRule,
       extraRule,
       "Setiap soal MCQ wajib punya 4 opsi berbeda dengan tepat 1 jawaban benar (index 0..3) dan penjelasan singkat.",
       "Balas HANYA array JSON valid tanpa teks tambahan atau markdown.",
-      'Skema: [{"type":"mcq"|"tf"|"arrange"|"guess","difficulty":"' + difficulty + '","topic":"Materi Percakapan","prompt":"pertanyaan","options":["A","B","C","D"],"answer":0,"steps":["langkah1","langkah2","langkah3"],"answerText":"jawaban","hint":"petunjuk","explanation":"penjelasan"}]'
+      'Skema: [{"type":' + questionTypes + ',"difficulty":"' + difficulty + '","topic":"Bahasa Indonesia","prompt":"pertanyaan","options":["A","B","C","D"],"answer":0,"steps":["langkah1","langkah2","langkah3"],"answerText":"jawaban","hint":"petunjuk","explanation":"penjelasan"}]'
     ].join("\n");
 
     for (var attempt = 0; attempt < 2; attempt++) {
@@ -582,18 +629,17 @@ window.LenteraEngine = (function () {
         var res = await enqueue(function () {
           return callBackend({
             contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.5, maxOutputTokens: 2048, responseMimeType: "application/json" }
+            generationConfig: { temperature: 0.5, maxOutputTokens: 4096, responseMimeType: "application/json" }
           }, idToken);
         });
         var rawArr = extractJsonArray(res.text);
         var valid = rawArr
           .map(function (it) {
-            if (chatContext && it && typeof it === "object") it.topic = "Materi Percakapan";
             return window.LenteraContent ? window.LenteraContent.validateItem(it) : null;
           })
           .filter(Boolean);
 
-        if (valid.length >= 2) {
+        if (valid.length === count) {
           setCached(cacheKey, valid);
           return { items: valid, usedFallback: false, quota: res.quota || null };
         }
@@ -605,9 +651,62 @@ window.LenteraEngine = (function () {
     return { items: [], usedFallback: true };
   }
 
+  async function generateQuestionsBatched(opts, idToken) {
+    var total = Math.max(1, Math.min(100, Math.floor(Number(opts && opts.count) || 1)));
+    var batchCount = Math.ceil(total / 10);
+    var combined = [];
+    var seen = Object.create(null);
+    var quota = null;
+    for (var batchIndex = 0; batchIndex < batchCount; batchIndex++) {
+      var batchSize = Math.min(10, total - combined.length);
+      var batchItems = null;
+      var lastBatchError = null;
+      for (var batchAttempt = 0; batchAttempt < 2; batchAttempt++) {
+        try {
+          var batchResult = await generateQuestions({
+            subject: "indonesia",
+            difficulty: opts && opts.difficulty,
+            count: batchSize,
+            onlyMcq: Boolean(opts && opts.onlyMcq),
+            batchKey: String(batchIndex + 1) + "-of-" + batchCount + "-" + String(opts && opts.seed || "") + "-retry-" + batchAttempt,
+            avoidPrompts: combined.map(function (item) { return item.prompt; })
+          }, idToken);
+          var candidateItems = batchResult && Array.isArray(batchResult.items) ? batchResult.items : [];
+          if (candidateItems.length !== batchSize) throw new Error("Batch " + (batchIndex + 1) + " hanya menghasilkan " + candidateItems.length + " dari " + batchSize + " soal valid.");
+          var localSeen = Object.create(null);
+          var checked = candidateItems.map(function (item) {
+            var validated = window.LenteraContent && window.LenteraContent.validateItem(item);
+            if (!validated) throw new Error("Struktur soal pada batch " + (batchIndex + 1) + " tidak valid.");
+            var key = validated.prompt.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g, " ").trim();
+            if (seen[key] || localSeen[key]) throw new Error("Ditemukan soal duplikat pada batch " + (batchIndex + 1) + ".");
+            localSeen[key] = true;
+            return validated;
+          });
+          batchItems = checked;
+          quota = batchResult.quota || quota;
+          break;
+        } catch (batchError) {
+          lastBatchError = batchError;
+        }
+      }
+      if (!batchItems) {
+        var finalBatchError = new Error(lastBatchError ? lastBatchError.message : "Batch " + (batchIndex + 1) + " gagal dibuat.");
+        finalBatchError.batchIndex = batchIndex;
+        throw finalBatchError;
+      }
+      batchItems.forEach(function (item) {
+        var key = item.prompt.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g, " ").trim();
+        seen[key] = true;
+        combined.push(item);
+      });
+    }
+    if (combined.length !== total) throw new Error("Jumlah soal belum lengkap: " + combined.length + "/" + total + ".");
+    return { items: combined, usedFallback: false, quota: quota };
+  }
+
   return {
     sendChat: sendChat,
-    generateQuestions: generateQuestions,
-    getLastQuota: function () { return lastQuota; }
+    parseSuggestions: parseSuggestions,
+    generateQuestionsBatched: generateQuestionsBatched
   };
 })();

@@ -169,9 +169,5 @@ window.LenteraUI = (function () {
     init();
   }
 
-  return {
-    toggleTheme: toggleTheme,
-    getEffectiveTheme: getEffectiveTheme,
-    renderTeamGrids: renderTeamGrids
-  };
+  return {};
 })();

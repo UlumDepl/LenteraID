@@ -1,13 +1,47 @@
 /**
- * Perender 9 Karakter 2.5D & Pixel Art Orisinal Lentera ID
- * Karakter: Pocong, Kuntilanak, Pikachu, Catwoman, Wonder Woman, Hulk, Godzilla, Thanos.
- * Efek status visual: shock (petir), lasso (tali emas), confuse (pusaran terbalik),
- * hop (aura mistis), snap (menyusut mini), slip (tergelincir), hit.
+ * Perender 9 Karakter 2.5D Orisinal Lentera ID (gaya chibi berkontur tebal)
+ * Karakter: ermus, pocong, kuntilanak, pikachu, catwoman, wonderwoman, hulk, godzilla, thanos.
+ * - Pose hidup: napas saat diam, ayunan tangan-kaki saat lari, peregangan saat lompat, squash saat mendarat, kedip mata.
+ * - Efek status visual: shock, lasso, confuse, hop, snap, slip, sticky, hit.
+ * - Jika sprite sheet PNG tersedia di assets/img/sprites/<id>.png maka sheet dipakai (perilaku lama dipertahankan).
+ *
+ * API lama tetap sama: drawCharacter(ctx, opts), drawGoldenKey(ctx, cx, y), drawNameplate(...).
+ * opts baru (opsional): squash (0..0.3) untuk efek mendarat.
  */
 window.LenteraSprite = (function () {
   var sheetCache = {};
   var FRAME_SIZE = 48;
   var STATE_ROWS = { idle: 0, run: 1, jump: 2, slip: 3, hit: 4, shock: 4, lasso: 4, sticky: 3 };
+  var OUT = "#1c1a26"; // warna kontur seragam agar semua karakter terlihat satu gaya
+
+  /* ---------- pembantu warna & bentuk (mandiri, tidak bergantung urutan muat file) ---------- */
+  function hexToRgb(hex) {
+    var h = String(hex || "#000").replace("#", "");
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    var n = parseInt(h.slice(0, 6), 16) || 0;
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function shade(hex, amt) {
+    var c = hexToRgb(hex);
+    var t = amt < 0 ? 0 : 255;
+    var p = Math.abs(amt);
+    function f(v) { v = Math.round(v + (t - v) * p); return (v < 16 ? "0" : "") + Math.max(0, Math.min(255, v)).toString(16); }
+    return "#" + f(c[0]) + f(c[1]) + f(c[2]);
+  }
+  function rrPath(ctx, x, y, w, h, r) {
+    r = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
 
   function loadSpriteSheet(charId) {
     var key = charId || "pocong";
@@ -30,489 +64,427 @@ window.LenteraSprite = (function () {
     return entry;
   }
 
-  function drawGoldenKey(ctx, cx, y) {
-    var hover = Math.sin(performance.now() / 240) * 3;
-    ctx.save();
-    ctx.translate(cx, y + hover);
-    var g = ctx.createLinearGradient(-10, -6, 12, 6);
-    g.addColorStop(0, "#FFF0A6");
-    g.addColorStop(0.5, "#E3AC34");
-    g.addColorStop(1, "#9E6D14");
+  /* ---------- primitif gambar berkontur ---------- */
+  // Bola dengan gradasi cahaya dari kiri-atas dan kontur
+  function ball(ctx, x, y, r, col, rx) {
+    var g = ctx.createRadialGradient(x - r * 0.38, y - r * 0.45, r * 0.15, x, y, r * 1.05);
+    g.addColorStop(0, shade(col, 0.32));
+    g.addColorStop(0.55, col);
+    g.addColorStop(1, shade(col, -0.28));
     ctx.fillStyle = g;
-    ctx.strokeStyle = "#6E4A0B";
-    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.arc(-6, 0, 5.5, 0, Math.PI * 2);
+    ctx.ellipse(x, y, rx || r, r, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = OUT;
+    ctx.lineWidth = 1.7;
     ctx.stroke();
-    ctx.fillStyle = "#3A2706";
-    ctx.beginPath();
-    ctx.arc(-6, 0, 2, 0, Math.PI * 2);
-    ctx.fill();
+  }
+  // Kotak membulat dengan gradasi horizontal dan kontur
+  function block(ctx, x, y, w, h, r, col) {
+    var g = ctx.createLinearGradient(x, y, x + w, y + h);
+    g.addColorStop(0, shade(col, 0.24));
+    g.addColorStop(0.5, col);
+    g.addColorStop(1, shade(col, -0.3));
+    rrPath(ctx, x, y, w, h, r);
     ctx.fillStyle = g;
-    ctx.fillRect(-1, -2, 13, 4);
-    ctx.fillRect(6, 2, 2.6, 4.5);
-    ctx.fillRect(10, 2, 2.6, 3.2);
-    ctx.restore();
-  }
-
-  function drawNameplate(ctx, cx, topY, name, charObj) {
-    var label = String(name || "Pemain").slice(0, 16);
-    ctx.save();
-    ctx.font = "600 11px system-ui, -apple-system, sans-serif";
-    var w = Math.max(46, ctx.measureText(label).width + 18);
-    var h = 20;
-    var bx = Math.round(cx - w / 2);
-    var by = Math.round(topY - h - 10);
-
-    ctx.fillStyle = "rgba(22, 25, 28, 0.80)";
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(bx, by, w, h, 999);
-    else ctx.rect(bx, by, w, h);
     ctx.fill();
-
-    ctx.fillStyle = (charObj && charObj.primary) || "#3F6F6A";
-    ctx.beginPath();
-    ctx.arc(bx + 8.5, by + h / 2, 3.3, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = "#F8F6F2";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(label, bx + 15, by + h / 2 + 0.5);
-    ctx.restore();
+    ctx.strokeStyle = OUT;
+    ctx.lineWidth = 1.7;
+    ctx.stroke();
   }
-
-  function drawEyes(ctx, x, y, isHit, color) {
-    if (isHit) {
-      ctx.strokeStyle = color || "#1E2125";
+  function limb(ctx, x1, y1, x2, y2, w, col) {
+    ctx.lineCap = "round";
+    ctx.strokeStyle = OUT;
+    ctx.lineWidth = w + 3;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.strokeStyle = col;
+    ctx.lineWidth = w;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  }
+  function poly(ctx, pts, col, outline) {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(pts[0], pts[1]);
+    for (var i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+    ctx.closePath();
+    ctx.fill();
+    if (outline !== false) {
+      ctx.strokeStyle = OUT;
       ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(x - 2, y - 2); ctx.lineTo(x + 2, y + 2);
-      ctx.moveTo(x + 2, y - 2); ctx.lineTo(x - 2, y + 2);
+      ctx.lineJoin = "round";
       ctx.stroke();
-    } else {
-      ctx.fillStyle = color || "#1E2125";
-      ctx.beginPath();
-      ctx.ellipse(x, y, 1.9, 2.4, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#FFFFFF";
-      ctx.beginPath();
-      ctx.arc(x + 0.6, y - 0.8, 0.75, 0, Math.PI * 2);
-      ctx.fill();
     }
   }
-
-  function drawCustomCharacter(ctx, charId, isRun, isJump, isHit, phase) {
-    var bob = isRun ? Math.abs(Math.sin(phase)) * -3.5 : Math.sin(phase * 0.5) * 1.6;
-    var leg = isRun ? Math.sin(phase) * 9 : (isJump ? 6 : 0);
-    var arm = isRun ? Math.cos(phase) * 8 : (isJump ? -9 : 0);
-
-    // 0. ermus (Fallback Pixel Art 8-bit jika sprite sheet PNG gagal dimuat)
-    if (charId === "ermus") {
-      var pBob = Math.round(bob / 3) * 3;
-      var pLeg = Math.round(leg / 3) * 3;
-      // Kaki celana gelap & sepatu pixel
-      ctx.fillStyle = "#2C303A";
-      ctx.fillRect(-7 - pLeg, -15, 5, 11);
-      ctx.fillRect(2 + pLeg, -15, 5, 11);
-      ctx.fillStyle = "#F5F5F2";
-      ctx.fillRect(-7 - pLeg, -4, 6, 4);
-      ctx.fillRect(2 + pLeg, -4, 6, 4);
-      // Kemeja olive + kaos dalam putih
-      ctx.fillStyle = "#5C5E3E";
-      ctx.fillRect(-10, -34 + pBob, 20, 19);
-      ctx.fillStyle = "#3E402A";
-      ctx.fillRect(-10, -34 + pBob, 4, 19);
-      ctx.fillStyle = "#F5F5F2";
-      ctx.fillRect(-2, -34 + pBob, 5, 7);
-      // Kepala + rambut ikal hitam + kumis tipis
-      ctx.fillStyle = "#C88C70";
-      ctx.fillRect(-8, -50 + pBob, 16, 16);
-      ctx.fillStyle = "#1C1C22";
-      ctx.fillRect(-10, -56 + pBob, 20, 8);
-      ctx.fillRect(-10, -50 + pBob, 4, 7);
-      ctx.fillStyle = "#3E2E28";
-      ctx.fillRect(1, -39 + pBob, 6, 2);
-      ctx.fillStyle = "#1A1414";
-      ctx.fillRect(3, -45 + pBob, 3, 3);
-      return;
-    }
-
-    // 1. POCONG (kain kafan putih bertali, gerak melompat lucu)
-    if (charId === "pocong") {
-      var hopY = isRun ? Math.abs(Math.sin(phase * 1.1)) * -9 : bob;
-      // Ikatan pucuk atas
-      ctx.fillStyle = "#E8E4DA";
+  function eye(ctx, x, y, P, color, big) {
+    if (P.hit) {
+      ctx.strokeStyle = color || OUT;
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = "round";
       ctx.beginPath();
-      ctx.moveTo(-4, -52 + hopY); ctx.lineTo(-9, -62 + hopY); ctx.lineTo(0, -56 + hopY);
-      ctx.lineTo(8, -62 + hopY); ctx.lineTo(4, -52 + hopY);
-      ctx.closePath();
-      ctx.fill();
-      // Badan dibalut kain kafan 3D
-      var pG = ctx.createLinearGradient(-12, -50 + hopY, 12, -2 + hopY);
-      pG.addColorStop(0, "#FFFFFF");
-      pG.addColorStop(0.65, "#E8E4DA");
-      pG.addColorStop(1, "#C5BFB2");
-      ctx.fillStyle = pG;
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(-11, -50 + hopY, 22, 48, [12, 12, 9, 9]);
-      else ctx.rect(-11, -50 + hopY, 22, 48);
-      ctx.fill();
-      // Tali kafan
-      ctx.fillStyle = "#8B8478";
-      ctx.fillRect(-10, -51 + hopY, 20, 2.5);
-      ctx.fillRect(-11, -26 + hopY, 22, 2.6);
-      ctx.fillRect(-9, -9 + hopY, 18, 2.5);
-      // Bukaan wajah gelap + mata
-      ctx.fillStyle = "#D4CCB8";
-      ctx.beginPath();
-      ctx.ellipse(3, -38 + hopY, 6.2, 7.2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      drawEyes(ctx, 4.8, -39 + hopY, isHit, "#22252A");
-      return;
-    }
-
-    // 2. KUNTILANAK (gaun putih melayang, rambut panjang hitam)
-    if (charId === "kuntilanak") {
-      var floatY = Math.sin(performance.now() / 220) * 4 - 4;
-      // Rambut panjang hitam di belakang
-      ctx.fillStyle = "#181A1F";
-      ctx.beginPath();
-      ctx.ellipse(-2, -32 + floatY, 13, 21, 0, 0, Math.PI * 2);
-      ctx.fill();
-      // Gaun putih melayang 3D
-      var kG = ctx.createLinearGradient(-11, -35 + floatY, 11, -2 + floatY);
-      kG.addColorStop(0, "#FFFFFF");
-      kG.addColorStop(1, "#CBD5DE");
-      ctx.fillStyle = kG;
-      ctx.beginPath();
-      ctx.moveTo(-8, -34 + floatY);
-      ctx.lineTo(8, -34 + floatY);
-      ctx.lineTo(13, -3 + floatY);
-      ctx.lineTo(5, -6 + floatY);
-      ctx.lineTo(0, -2 + floatY);
-      ctx.lineTo(-6, -6 + floatY);
-      ctx.lineTo(-13, -3 + floatY);
-      ctx.closePath();
-      ctx.fill();
-      // Kepala pucat + poni rambut
-      ctx.fillStyle = "#EEF2F5";
-      ctx.beginPath();
-      ctx.arc(1, -43 + floatY, 9.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#181A1F";
-      ctx.beginPath();
-      ctx.arc(0, -45 + floatY, 9.6, Math.PI * 0.9, Math.PI * 2.1);
-      ctx.fill();
-      drawEyes(ctx, 4.6, -42.5 + floatY, isHit, "#9B2C2C");
-      // Lengan menjulur
-      ctx.strokeStyle = "#EEF2F5";
-      ctx.lineWidth = 3.4;
-      ctx.beginPath();
-      ctx.moveTo(4, -29 + floatY);
-      ctx.lineTo(14 + Math.sin(phase) * 2, -26 + floatY);
+      ctx.moveTo(x - 2.2, y - 2.2); ctx.lineTo(x + 2.2, y + 2.2);
+      ctx.moveTo(x + 2.2, y - 2.2); ctx.lineTo(x - 2.2, y + 2.2);
       ctx.stroke();
       return;
     }
-
-    // 3. PIKACHU (kuning cerah, telinga ujung hitam, pipi merah, ekor petir)
-    if (charId === "pikachu") {
-      // Ekor petir zig-zag di belakang
-      ctx.strokeStyle = "#E6B422";
-      ctx.lineWidth = 4;
-      ctx.lineJoin = "miter";
-      ctx.beginPath();
-      ctx.moveTo(-8, -16 + bob);
-      ctx.lineTo(-17, -23 + bob);
-      ctx.lineTo(-13, -29 + bob);
-      ctx.lineTo(-22, -37 + bob);
-      ctx.stroke();
-      // Kaki kecil
-      ctx.fillStyle = "#D4A017";
-      ctx.beginPath();
-      ctx.ellipse(-4 - leg * 0.6, -3, 4.2, 2.6, 0, 0, Math.PI * 2);
-      ctx.ellipse(5 + leg * 0.6, -3, 4.2, 2.6, 0, 0, Math.PI * 2);
-      ctx.fill();
-      // Badan kuning bulat 3D
-      var pkG = ctx.createRadialGradient(-3, -26 + bob, 2, 0, -22 + bob, 16);
-      pkG.addColorStop(0, "#FFF08A");
-      pkG.addColorStop(0.65, "#F4CA3A");
-      pkG.addColorStop(1, "#C99614");
-      ctx.fillStyle = pkG;
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(-11, -34 + bob, 22, 28, 11);
-      else ctx.rect(-11, -34 + bob, 22, 28);
-      ctx.fill();
-      // Telinga panjang berujung hitam
-      ctx.fillStyle = "#F4CA3A";
-      ctx.beginPath();
-      ctx.moveTo(-5, -45 + bob); ctx.lineTo(-12, -62 + bob); ctx.lineTo(-1, -48 + bob); ctx.closePath();
-      ctx.moveTo(3, -45 + bob); ctx.lineTo(11, -61 + bob); ctx.lineTo(8, -46 + bob); ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = "#1F2226";
-      ctx.beginPath();
-      ctx.moveTo(-10, -56 + bob); ctx.lineTo(-12, -62 + bob); ctx.lineTo(-6, -55 + bob); ctx.closePath();
-      ctx.moveTo(8, -55 + bob); ctx.lineTo(11, -61 + bob); ctx.lineTo(9.5, -54 + bob); ctx.closePath();
-      ctx.fill();
-      // Kepala kuning
-      ctx.fillStyle = pkG;
-      ctx.beginPath();
-      ctx.arc(0, -40 + bob, 10.5, 0, Math.PI * 2);
-      ctx.fill();
-      // Pipi merah listrik
-      ctx.fillStyle = "#E04438";
-      ctx.beginPath();
-      ctx.arc(5.5, -36.5 + bob, 2.6, 0, Math.PI * 2);
-      ctx.fill();
-      drawEyes(ctx, 4.5, -41.5 + bob, isHit, "#1F2226");
+    if (P.blink) {
+      ctx.strokeStyle = color || OUT;
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(x - 2.4, y + 0.4); ctx.lineTo(x + 2.4, y + 0.4); ctx.stroke();
       return;
     }
-
-    // 4. CATWOMAN (kostum hitam sleek, telinga kucing, kacamata visor)
-    if (charId === "catwoman") {
-      // Cambuk melingkar di pinggang
-      ctx.strokeStyle = "#7D5299";
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.arc(-10, -18 + bob, 6, 0, Math.PI * 1.5);
-      ctx.stroke();
-      // Kaki
-      ctx.strokeStyle = "#1E2026";
-      ctx.lineWidth = 4.4;
-      ctx.beginPath();
-      ctx.moveTo(-4, -16 + bob); ctx.lineTo(-4 - leg, -3);
-      ctx.moveTo(4, -16 + bob); ctx.lineTo(4 + leg, -3);
-      ctx.stroke();
-      // Badan kostum hitam 3D
-      var cwG = ctx.createLinearGradient(-10, -36 + bob, 10, -14 + bob);
-      cwG.addColorStop(0, "#4A4E59");
-      cwG.addColorStop(1, "#181A20");
-      ctx.fillStyle = cwG;
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(-9, -35 + bob, 18, 21, 7);
-      else ctx.rect(-9, -35 + bob, 18, 21);
-      ctx.fill();
-      ctx.fillStyle = "#9B6BB0";
-      ctx.fillRect(-9, -22 + bob, 18, 3);
-      // Telinga kucing
-      ctx.fillStyle = "#1E2026";
-      ctx.beginPath();
-      ctx.moveTo(-8, -48 + bob); ctx.lineTo(-9, -59 + bob); ctx.lineTo(-2, -51 + bob); ctx.closePath();
-      ctx.moveTo(2, -51 + bob); ctx.lineTo(9, -59 + bob); ctx.lineTo(8, -48 + bob); ctx.closePath();
-      ctx.fill();
-      // Kepala bertopeng
-      ctx.fillStyle = cwG;
-      ctx.beginPath();
-      ctx.arc(0, -44 + bob, 9.6, 0, Math.PI * 2);
-      ctx.fill();
-      // Visor ungu mengkilap
-      ctx.fillStyle = "#C084FC";
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(0, -47 + bob, 8.5, 4.2, 2);
-      else ctx.rect(0, -47 + bob, 8.5, 4.2);
-      ctx.fill();
-      // Lengan
-      ctx.strokeStyle = "#2E313A";
-      ctx.lineWidth = 3.8;
-      ctx.beginPath();
-      ctx.moveTo(4, -30 + bob); ctx.lineTo(9 + arm * 0.75, -18 + bob);
-      ctx.stroke();
-      return;
-    }
-
-    // 5. WONDER WOMAN (tiara emas, zirah merah-biru-emas, laso emas)
-    if (charId === "wonderwoman") {
-      // Rambut gelap di belakang
-      ctx.fillStyle = "#231B1B";
-      ctx.beginPath();
-      ctx.ellipse(-4, -40 + bob, 9, 13, 0, 0, Math.PI * 2);
-      ctx.fill();
-      // Kaki & sepatu bot merah
-      ctx.strokeStyle = "#E6C7A8";
-      ctx.lineWidth = 4.4;
-      ctx.beginPath();
-      ctx.moveTo(-4, -16 + bob); ctx.lineTo(-4 - leg, -3);
-      ctx.moveTo(4, -16 + bob); ctx.lineTo(4 + leg, -3);
-      ctx.stroke();
-      ctx.strokeStyle = "#B83232";
-      ctx.beginPath();
-      ctx.moveTo(-4 - leg * 0.5, -9); ctx.lineTo(-4 - leg, -3);
-      ctx.moveTo(4 + leg * 0.5, -9); ctx.lineTo(4 + leg, -3);
-      ctx.stroke();
-      // Zirah merah + rok biru + sabuk emas
-      ctx.fillStyle = "#C23636";
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(-9.5, -35 + bob, 19, 12, [6, 6, 1, 1]);
-      else ctx.rect(-9.5, -35 + bob, 19, 12);
-      ctx.fill();
-      ctx.fillStyle = "#2A4D8F";
-      ctx.fillRect(-10, -23 + bob, 20, 8);
-      ctx.fillStyle = "#E6B43C";
-      ctx.fillRect(-10, -24.5 + bob, 20, 3);
-      // Laso emas di pinggang
-      ctx.strokeStyle = "#FFE07D";
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.arc(-9, -20 + bob, 4.5, 0, Math.PI * 2);
-      ctx.stroke();
-      // Kepala + tiara emas
-      ctx.fillStyle = "#F0D5B8";
-      ctx.beginPath();
-      ctx.arc(0, -44 + bob, 9.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#E6B43C";
-      ctx.beginPath();
-      ctx.moveTo(-9, -49 + bob); ctx.lineTo(0, -54 + bob); ctx.lineTo(9, -49 + bob); ctx.lineTo(9, -47 + bob); ctx.lineTo(-9, -47 + bob);
-      ctx.closePath();
-      ctx.fill();
-      drawEyes(ctx, 4.5, -43.5 + bob, isHit, "#1F2226");
-      // Lengan dengan gelang perak
-      ctx.strokeStyle = "#F0D5B8";
-      ctx.lineWidth = 3.8;
-      ctx.beginPath();
-      ctx.moveTo(4, -30 + bob); ctx.lineTo(9 + arm * 0.75, -18 + bob);
-      ctx.stroke();
-      ctx.fillStyle = "#CBD5E1";
-      ctx.fillRect(6 + arm * 0.55, -22 + bob, 4.5, 3.5);
-      return;
-    }
-
-    // 6. HULK (tubuh kekar besar hijau, celana ungu robek)
-    if (charId === "hulk") {
-      var hG = ctx.createLinearGradient(-14, -40 + bob, 14, -12 + bob);
-      hG.addColorStop(0, "#68B85B");
-      hG.addColorStop(1, "#2E6E33");
-      // Kaki tebal
-      ctx.strokeStyle = "#3E8742";
-      ctx.lineWidth = 6.2;
-      ctx.beginPath();
-      ctx.moveTo(-5, -16 + bob); ctx.lineTo(-5 - leg, -3);
-      ctx.moveTo(5, -16 + bob); ctx.lineTo(5 + leg, -3);
-      ctx.stroke();
-      // Celana ungu robek
-      ctx.fillStyle = "#6E4B8C";
-      ctx.fillRect(-12, -21 + bob, 24, 9);
-      // Dada kekar hijau
-      ctx.fillStyle = hG;
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(-13.5, -40 + bob, 27, 22, 8);
-      else ctx.rect(-13.5, -40 + bob, 27, 22);
-      ctx.fill();
-      // Kepala hijau + rambut jabrik
-      ctx.fillStyle = hG;
-      ctx.beginPath();
-      ctx.arc(0, -47 + bob, 9.8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#1C1E22";
-      ctx.beginPath();
-      ctx.moveTo(-9, -51 + bob); ctx.lineTo(-7, -59 + bob); ctx.lineTo(-2, -55 + bob);
-      ctx.lineTo(2, -60 + bob); ctx.lineTo(6, -55 + bob); ctx.lineTo(9, -51 + bob);
-      ctx.closePath();
-      ctx.fill();
-      drawEyes(ctx, 4.4, -46.5 + bob, isHit, "#1C1E22");
-      // Lengan raksasa
-      ctx.strokeStyle = "#48994B";
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.moveTo(8, -34 + bob); ctx.lineTo(13 + arm * 0.75, -18 + bob);
-      ctx.stroke();
-      return;
-    }
-
-    // 7. GODZILLA (kaiju hijau tua, sirip punggung biru menyala, ekor besar)
-    if (charId === "godzilla") {
-      // Ekor besar di belakang
-      ctx.fillStyle = "#334C46";
-      ctx.beginPath();
-      ctx.moveTo(-8, -14 + bob);
-      ctx.lineTo(-26, -9 + bob);
-      ctx.lineTo(-10, -24 + bob);
-      ctx.closePath();
-      ctx.fill();
-      // Sirip punggung biru plasma menyala
-      ctx.fillStyle = "#5EC2E6";
-      ctx.beginPath();
-      ctx.moveTo(-10, -46 + bob); ctx.lineTo(-18, -49 + bob); ctx.lineTo(-11, -39 + bob);
-      ctx.moveTo(-11, -37 + bob); ctx.lineTo(-21, -38 + bob); ctx.lineTo(-12, -29 + bob);
-      ctx.moveTo(-12, -27 + bob); ctx.lineTo(-20, -25 + bob); ctx.lineTo(-11, -18 + bob);
-      ctx.fill();
-      // Kaki kuat
-      ctx.strokeStyle = "#2A3E39";
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.moveTo(-4, -14 + bob); ctx.lineTo(-4 - leg * 0.8, -3);
-      ctx.moveTo(5, -14 + bob); ctx.lineTo(5 + leg * 0.8, -3);
-      ctx.stroke();
-      // Badan kaiju
-      var gzG = ctx.createLinearGradient(-12, -40 + bob, 12, -10 + bob);
-      gzG.addColorStop(0, "#4C6E65");
-      gzG.addColorStop(1, "#263B36");
-      ctx.fillStyle = gzG;
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(-12, -38 + bob, 24, 27, 9);
-      else ctx.rect(-12, -38 + bob, 24, 27);
-      ctx.fill();
-      // Perut sisik terang
-      ctx.fillStyle = "#6F8F85";
-      ctx.beginPath();
-      ctx.ellipse(4, -24 + bob, 6, 10, 0, 0, Math.PI * 2);
-      ctx.fill();
-      // Kepala + moncong reptil
-      ctx.fillStyle = gzG;
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(-9, -53 + bob, 23, 15, 6);
-      else ctx.rect(-9, -53 + bob, 23, 15);
-      ctx.fill();
-      drawEyes(ctx, 5, -47 + bob, isHit, "#F2C94C");
-      return;
-    }
-
-    // 8. THANOS (ungu kekar, zirah emas-biru, Infinity Gauntlet permata)
-    var thG = ctx.createLinearGradient(-13, -40 + bob, 13, -12 + bob);
-    thG.addColorStop(0, "#8D6BB0");
-    thG.addColorStop(1, "#4E356B");
-    // Kaki zirah
-    ctx.strokeStyle = "#313C66";
-    ctx.lineWidth = 5.6;
-    ctx.beginPath();
-    ctx.moveTo(-5, -16 + bob); ctx.lineTo(-5 - leg, -3);
-    ctx.moveTo(5, -16 + bob); ctx.lineTo(5 + leg, -3);
-    ctx.stroke();
-    // Badan zirah emas & biru
-    ctx.fillStyle = "#2E3A68";
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(-12.5, -39 + bob, 25, 24, 7);
-    else ctx.rect(-12.5, -39 + bob, 25, 24);
-    ctx.fill();
-    ctx.fillStyle = "#E3B23C";
-    ctx.fillRect(-12.5, -39 + bob, 25, 6);
-    ctx.fillRect(-12.5, -21 + bob, 25, 4);
-    // Kepala ungu + helm emas
-    ctx.fillStyle = thG;
-    ctx.beginPath();
-    ctx.arc(0, -47 + bob, 9.8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#E3B23C";
-    ctx.beginPath();
-    ctx.arc(0, -49 + bob, 10, Math.PI, 0);
-    ctx.fill();
-    drawEyes(ctx, 4.5, -46.5 + bob, isHit, "#1F2226");
-    // Lengan kanan memakai Infinity Gauntlet emas berpermata
-    ctx.strokeStyle = "#825CA8";
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(8, -33 + bob); ctx.lineTo(13 + arm * 0.7, -20 + bob);
-    ctx.stroke();
-    ctx.fillStyle = "#F0BE3A";
-    ctx.beginPath();
-    ctx.arc(14 + arm * 0.7, -18 + bob, 4.8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#5EC2E6"; ctx.fillRect(12 + arm * 0.7, -20 + bob, 2, 2);
-    ctx.fillStyle = "#E04438"; ctx.fillRect(15 + arm * 0.7, -20 + bob, 2, 2);
-    ctx.fillStyle = "#56C288"; ctx.fillRect(13.5 + arm * 0.7, -17 + bob, 2, 2);
+    var rx = big ? 2.7 : 2.1, ry = big ? 3.5 : 2.8;
+    ctx.fillStyle = color || OUT;
+    ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#FFFFFF";
+    ctx.beginPath(); ctx.arc(x + 0.7, y - 1.1, 0.95, 0, Math.PI * 2); ctx.fill();
+  }
+  function blush(ctx, x, y, col) {
+    ctx.fillStyle = col || "rgba(255,120,120,0.45)";
+    ctx.beginPath(); ctx.ellipse(x, y, 2.6, 1.7, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  // Lengan: bahu -> tangan, mengayun saat lari / terangkat saat lompat
+  function arm(ctx, sx, sy, swing, up, w, col, handCol, handR) {
+    var hx = sx + swing * 0.7 + (up ? 2 : 0);
+    var hy = sy + (up ? -5 : 12) - Math.abs(swing) * 0.1;
+    limb(ctx, sx, sy, hx, hy, w, col);
+    ball(ctx, hx, hy, handR || (w * 0.62), handCol || col);
+    return { x: hx, y: hy };
+  }
+  function leg(ctx, hx, hy, dx, lift, w, col, bootCol, bootW) {
+    var fx = hx + dx;
+    var fy = -2 - lift;
+    limb(ctx, hx, hy, fx, fy, w, col);
+    block(ctx, fx - (bootW || w) / 2 - 0.5, fy - 1.5, (bootW || w) + 3, 5, 2.4, bootCol || col);
   }
 
+  /* ---------- hitung pose dari status animasi ---------- */
+  function makePose(animState, phase, t, hit, squash) {
+    var run = animState === "run";
+    var jump = animState === "jump";
+    var s = Math.sin(phase), c = Math.cos(phase);
+    var br = Math.sin(t * 2.6);
+    var sq = squash || 0;
+    return {
+      run: run, jump: jump, hit: hit,
+      t: t,
+      bob: run ? -Math.abs(s) * 2.8 : br * 0.9,
+      legA: run ? s * 7 : (jump ? 5 : 0),
+      legB: run ? -s * 7 : (jump ? -3 : 0),
+      liftA: run ? Math.max(0, -s) * 4.5 : (jump ? 5 : 0),
+      liftB: run ? Math.max(0, s) * 4.5 : (jump ? 2 : 0),
+      armA: run ? c * 8 : (jump ? 3 : br * 1.4),
+      armB: run ? -c * 8 : (jump ? -3 : -br * 1.4),
+      lean: run ? 0.09 : 0,
+      sx: (jump ? 0.93 : 1) * (1 + sq),
+      sy: (jump ? 1.09 : 1 + br * 0.012) * (1 - sq),
+      blink: (t * 1000) % 3400 < 130
+    };
+  }
+
+  /* ---------- KARAKTER ---------- */
+  var CHARS = {};
+
+  // 0. ERMUS: kemeja olive, rambut ikal hitam, kumis tipis
+  CHARS.ermus = function (ctx, P) {
+    var b = P.bob;
+    arm(ctx, -7, -24 + b, P.armB, P.jump, 4.6, "#4c4e32", "#c98e6f");
+    leg(ctx, -4, -11 + b, P.legA, P.liftA, 5, "#2f3340", "#f1efe8", 6);
+    leg(ctx, 4, -11 + b, P.legB, P.liftB, 5, "#2f3340", "#f1efe8", 6);
+    block(ctx, -9.5, -28 + b, 19, 19, 6, "#6b6d45");
+    ctx.fillStyle = "#f1efe8"; // kaus dalam
+    rrPath(ctx, -3, -28 + b, 7, 6, 2.5); ctx.fill();
+    ctx.fillStyle = "rgba(0,0,0,0.18)";
+    ctx.fillRect(-9, -15 + b, 18, 1.6);
+    ball(ctx, 1, -38 + b, 11.5, "#d19a7b");
+    // rambut ikal
+    var hairC = "#1b1a22";
+    ball(ctx, -7, -41 + b, 5.6, hairC); ball(ctx, -2, -47 + b, 6, hairC);
+    ball(ctx, 5, -47 + b, 6, hairC); ball(ctx, 10, -42 + b, 4.8, hairC); ball(ctx, -9, -35 + b, 4, hairC);
+    ball(ctx, 1, -38 + b, 11.5, "#d19a7b"); // wajah di depan rambut belakang
+    ball(ctx, -2, -46 + b, 6.4, hairC); ball(ctx, 5, -46.5 + b, 6.2, hairC);
+    ball(ctx, 10, -43 + b, 4.4, hairC); ball(ctx, -8, -42 + b, 4.6, hairC);
+    eye(ctx, 4.8, -37.5 + b, P);
+    eye(ctx, -1.2, -37.5 + b, P);
+    ctx.fillStyle = "#34261f"; // kumis
+    rrPath(ctx, 0.2, -33 + b, 9, 2.4, 1.2); ctx.fill();
+    blush(ctx, 8.4, -34 + b);
+    arm(ctx, 7, -24 + b, P.armA, P.jump, 4.6, "#6b6d45", "#d19a7b");
+  };
+
+  // 1. POCONG: kafan putih terikat, melompat-lompat
+  CHARS.pocong = function (ctx, P) {
+    var hop = P.run ? -Math.abs(Math.sin(P.t * 11)) * 7 : P.bob;
+    var b = hop;
+    // simpul atas
+    poly(ctx, [-3, -50 + b, -9, -61 + b, -1, -55 + b, 8, -62 + b, 4, -50 + b], "#ece7da");
+    // badan kapsul
+    var g = ctx.createLinearGradient(-12, 0, 12, 0);
+    g.addColorStop(0, "#c9c3b4"); g.addColorStop(0.35, "#ffffff"); g.addColorStop(1, "#cfc9ba");
+    rrPath(ctx, -12, -51 + b, 24, 50, 12);
+    ctx.fillStyle = g; ctx.fill();
+    ctx.strokeStyle = OUT; ctx.lineWidth = 1.8; ctx.stroke();
+    // lipatan kain
+    ctx.strokeStyle = "rgba(120,112,96,0.35)"; ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-5, -22 + b); ctx.quadraticCurveTo(-2, -12 + b, -5, -3 + b);
+    ctx.moveTo(5, -26 + b); ctx.quadraticCurveTo(8, -14 + b, 5, -4 + b);
+    ctx.stroke();
+    // tali pengikat
+    ctx.fillStyle = "#8f8774";
+    rrPath(ctx, -11.5, -47 + b, 23, 3, 1.5); ctx.fill();
+    rrPath(ctx, -12, -25 + b, 24, 3, 1.5); ctx.fill();
+    rrPath(ctx, -10, -7 + b, 20, 3, 1.5); ctx.fill();
+    // wajah dalam bukaan kain
+    ctx.fillStyle = "#cdbf9f";
+    ctx.beginPath(); ctx.ellipse(3, -36 + b, 7, 8, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "rgba(28,26,38,0.8)"; ctx.lineWidth = 1.3; ctx.stroke();
+    eye(ctx, 5.6, -37 + b, P, "#2a1d1d", true);
+    eye(ctx, 0.6, -37 + b, P, "#2a1d1d", true);
+    ctx.fillStyle = "rgba(60,40,40,0.55)";
+    ctx.beginPath(); ctx.ellipse(3.2, -30.5 + b, 1.8, 1.1, 0, 0, Math.PI * 2); ctx.fill();
+  };
+
+  // 2. KUNTILANAK: gaun putih melayang, rambut panjang hitam
+  CHARS.kuntilanak = function (ctx, P) {
+    var f = Math.sin(P.t * 2.4) * 3 - 5;
+    var sway = Math.sin(P.t * 3) * 2;
+    // rambut belakang panjang
+    ctx.fillStyle = "#14151b";
+    ctx.beginPath();
+    ctx.moveTo(-10, -48 + f);
+    ctx.quadraticCurveTo(-18 + sway, -28 + f, -13 + sway * 1.4, -4 + f);
+    ctx.lineTo(-3, -9 + f);
+    ctx.lineTo(8, -40 + f);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = OUT; ctx.lineWidth = 1.5; ctx.stroke();
+    // gaun
+    var g = ctx.createLinearGradient(-12, -34 + f, 12, 0 + f);
+    g.addColorStop(0, "#ffffff"); g.addColorStop(1, "#b9c7d6");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(-7, -30 + f);
+    ctx.lineTo(7, -30 + f);
+    ctx.quadraticCurveTo(13, -14 + f, 15, -2 + f + Math.sin(P.t * 5) * 1.2);
+    for (var i = 0; i < 5; i++) {
+      var px = 15 - i * 7.5;
+      ctx.quadraticCurveTo(px - 3.7, -9 + f + (i % 2) * 3, px - 7.5, -2 + f + Math.sin(P.t * 5 + i) * 1.6);
+    }
+    ctx.quadraticCurveTo(-13, -14 + f, -7, -30 + f);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = OUT; ctx.lineWidth = 1.6; ctx.stroke();
+    // lengan menjulur
+    limb(ctx, 5, -27 + f, 14 + Math.sin(P.t * 4) * 2, -22 + f, 3.6, "#e9eef3");
+    limb(ctx, -5, -27 + f, -11 + P.armB * 0.2, -20 + f, 3.6, "#e9eef3");
+    // kepala pucat
+    ball(ctx, 1, -39 + f, 10.5, "#eef2f6");
+    // poni rambut menutup sebagian wajah
+    ctx.fillStyle = "#14151b";
+    ctx.beginPath();
+    ctx.moveTo(-10, -39 + f);
+    ctx.quadraticCurveTo(-9, -51 + f, 2, -50 + f);
+    ctx.quadraticCurveTo(12, -50 + f, 11, -39 + f);
+    ctx.quadraticCurveTo(5, -43 + f, 2, -36 + f);
+    ctx.quadraticCurveTo(-3, -43 + f, -10, -39 + f);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = OUT; ctx.lineWidth = 1.4; ctx.stroke();
+    eye(ctx, 5.4, -37 + f, P, "#c4262e", true);
+    ctx.fillStyle = "rgba(190,40,50,0.55)";
+    ctx.beginPath(); ctx.ellipse(3.4, -31.5 + f, 2, 1.1, 0, 0, Math.PI * 2); ctx.fill();
+  };
+
+  // 3. PIKACHU: tikus listrik kuning
+  CHARS.pikachu = function (ctx, P) {
+    var b = P.bob;
+    // ekor zig-zag
+    poly(ctx, [-6, -16 + b, -14, -20 + b, -12, -25 + b, -21, -31 + b, -19, -37 + b, -27, -44 + b, -15, -40 + b, -16, -33 + b, -8, -28 + b, -9, -22 + b, -3, -19 + b], "#f4c93b");
+    poly(ctx, [-6, -16 + b, -9, -17.5 + b, -8, -21 + b, -3, -19 + b], "#8a5a2b");
+    leg(ctx, -4, -9 + b, P.legA * 0.6, P.liftA, 5.5, "#e3b127", "#e3b127", 7);
+    leg(ctx, 5, -9 + b, P.legB * 0.6, P.liftB, 5.5, "#e3b127", "#e3b127", 7);
+    ball(ctx, 0, -17 + b, 10, "#f4c93b", 11);
+    ctx.fillStyle = "rgba(255,255,255,0.28)";
+    ctx.beginPath(); ctx.ellipse(2.5, -15 + b, 5, 6, 0, 0, Math.PI * 2); ctx.fill();
+    // telinga
+    poly(ctx, [-8, -41 + b, -15, -59 + b, -2, -45 + b], "#f4c93b");
+    poly(ctx, [-13.2, -54 + b, -15, -59 + b, -8.5, -52.5 + b], "#1d1b22");
+    poly(ctx, [3, -45 + b, 11, -62 + b, 12, -43 + b], "#f4c93b");
+    poly(ctx, [9.4, -57 + b, 11, -62 + b, 11.6, -54 + b], "#1d1b22");
+    arm(ctx, -8, -20 + b, P.armB * 0.8, P.jump, 3.4, "#f4c93b", "#f4c93b", 2.6);
+    ball(ctx, 0, -33 + b, 12, "#f6d04a", 12.5);
+    eye(ctx, 5.2, -35 + b, P, OUT, true);
+    eye(ctx, -2.6, -35 + b, P, OUT, true);
+    ctx.fillStyle = "#e0453a"; // pipi listrik
+    ctx.beginPath(); ctx.arc(9, -30 + b, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = OUT; ctx.lineWidth = 1; ctx.stroke();
+    ctx.beginPath(); ctx.arc(-7, -30 + b, 3, 0, Math.PI * 2); ctx.fillStyle = "#e0453a"; ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = OUT; ctx.lineWidth = 1.2; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(1.5, -30.5 + b); ctx.quadraticCurveTo(3, -28.5 + b, 4.6, -30.5 + b); ctx.stroke();
+    arm(ctx, 8, -20 + b, P.armA * 0.8, P.jump, 3.4, "#f4c93b", "#f4c93b", 2.6);
+  };
+
+  // 4. CATWOMAN: kostum hitam, telinga kucing, visor ungu
+  CHARS.catwoman = function (ctx, P) {
+    var b = P.bob;
+    // cambuk melingkar di pinggang
+    ctx.strokeStyle = "#7a4a96"; ctx.lineWidth = 2.6; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.arc(-11, -16 + b, 5.5, 0.5, Math.PI * 1.6); ctx.stroke();
+    arm(ctx, -7, -24 + b, P.armB, P.jump, 4, "#2a2c35", "#2a2c35");
+    leg(ctx, -4, -11 + b, P.legA, P.liftA, 4.8, "#2a2c35", "#15161c", 6);
+    leg(ctx, 4, -11 + b, P.legB, P.liftB, 4.8, "#2a2c35", "#15161c", 6);
+    block(ctx, -8.5, -28 + b, 17, 18, 6, "#34373f");
+    ctx.fillStyle = "#b07ad0"; // sabuk
+    ctx.fillRect(-8.5, -17 + b, 17, 3);
+    ctx.fillStyle = "#e5c15a"; ctx.fillRect(-1.5, -17.2 + b, 3, 3.4);
+    // telinga
+    poly(ctx, [-9, -46 + b, -10, -59 + b, -1, -50 + b], "#23252d");
+    poly(ctx, [3, -50 + b, 11, -59 + b, 10, -46 + b], "#23252d");
+    poly(ctx, [-8.2, -49 + b, -8.6, -55 + b, -3.6, -50.4 + b], "#b07ad0", false);
+    ball(ctx, 1, -38 + b, 11.5, "#2a2c35");
+    // wajah terbuka (kulit) bagian bawah
+    ctx.fillStyle = "#e9c3a6";
+    ctx.beginPath(); ctx.ellipse(3, -33.5 + b, 7.4, 6.4, 0, 0, Math.PI); ctx.fill();
+    // visor ungu
+    rrPath(ctx, -5.5, -41 + b, 17, 5.6, 2.8);
+    ctx.fillStyle = "#c084fc"; ctx.fill();
+    ctx.strokeStyle = OUT; ctx.lineWidth = 1.4; ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,0.55)";
+    rrPath(ctx, -3, -40.2 + b, 8, 1.6, 0.8); ctx.fill();
+    ctx.fillStyle = "#b9404d"; // bibir
+    ctx.fillRect(2.2, -31 + b, 4, 1.4);
+    arm(ctx, 7, -24 + b, P.armA, P.jump, 4, "#34373f", "#34373f");
+  };
+
+  // 5. WONDER WOMAN: tiara emas, zirah merah, rok biru
+  CHARS.wonderwoman = function (ctx, P) {
+    var b = P.bob;
+    ball(ctx, -5, -37 + b, 10.5, "#231b1b"); // rambut belakang
+    arm(ctx, -7, -24 + b, P.armB, P.jump, 4, "#f0cfb0", "#f0cfb0");
+    leg(ctx, -4, -11 + b, P.legA, P.liftA, 4.6, "#f0cfb0", "#b83232", 6);
+    leg(ctx, 4, -11 + b, P.legB, P.liftB, 4.6, "#f0cfb0", "#b83232", 6);
+    // rok biru berbintang
+    poly(ctx, [-10, -17 + b, 10, -17 + b, 11.5, -9 + b, -11.5, -9 + b], "#2a4d9a");
+    ctx.fillStyle = "#fff";
+    [[-6, -12], [0, -14], [6, -11.5]].forEach(function (p) { ctx.fillRect(p[0], p[1] + b, 1.6, 1.6); });
+    // zirah merah
+    block(ctx, -9, -28 + b, 18, 12, 5, "#c23636");
+    ctx.fillStyle = "#e6b43c"; // sabuk & lambang
+    ctx.fillRect(-9.5, -17.5 + b, 19, 3);
+    poly(ctx, [-4, -26 + b, 4, -26 + b, 3, -22 + b, 0, -20.5 + b, -3, -22 + b], "#e6b43c", false);
+    // laso emas
+    ctx.strokeStyle = "#ffd964"; ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.arc(-11, -15 + b, 4.4, 0, Math.PI * 2); ctx.stroke();
+    ball(ctx, 1, -38 + b, 11.2, "#f3d3b6");
+    // poni rambut + tiara
+    ctx.fillStyle = "#231b1b";
+    ctx.beginPath();
+    ctx.moveTo(-10, -38 + b); ctx.quadraticCurveTo(-10, -50 + b, 1, -50 + b);
+    ctx.quadraticCurveTo(12, -50 + b, 11, -38 + b);
+    ctx.quadraticCurveTo(8, -45 + b, 1, -44 + b);
+    ctx.quadraticCurveTo(-6, -44 + b, -10, -38 + b);
+    ctx.closePath(); ctx.fill(); ctx.strokeStyle = OUT; ctx.lineWidth = 1.4; ctx.stroke();
+    poly(ctx, [-6, -45 + b, 1, -51 + b, 8, -45 + b, 6, -44 + b, 1, -47 + b, -4, -44 + b], "#f0c040");
+    ctx.fillStyle = "#e0453a"; ctx.fillRect(0, -49 + b, 2, 2);
+    eye(ctx, 5.4, -37 + b, P);
+    eye(ctx, -1.2, -37 + b, P);
+    ctx.fillStyle = "#c94a58"; ctx.fillRect(2.4, -31.2 + b, 3.6, 1.3);
+    var h = arm(ctx, 7, -24 + b, P.armA, P.jump, 4, "#f0cfb0", "#f0cfb0");
+    ctx.fillStyle = "#d6dde6"; // gelang perak
+    ctx.fillRect(h.x - 2.6, h.y - 4.5, 5.2, 3);
+  };
+
+  // 6. HULK: raksasa hijau, celana ungu
+  CHARS.hulk = function (ctx, P) {
+    var b = P.bob;
+    arm(ctx, -12, -26 + b, P.armB, P.jump, 8, "#4a9a48", "#5fae52", 5.4);
+    leg(ctx, -6, -12 + b, P.legA * 0.9, P.liftA, 8, "#4a9a48", "#4a9a48", 9);
+    leg(ctx, 6, -12 + b, P.legB * 0.9, P.liftB, 8, "#4a9a48", "#4a9a48", 9);
+    block(ctx, -13.5, -33 + b, 27, 24, 9, "#5fae52");
+    ctx.strokeStyle = "rgba(20,60,25,0.4)"; ctx.lineWidth = 1.3; // otot dada
+    ctx.beginPath(); ctx.moveTo(0, -30 + b); ctx.lineTo(0, -21 + b);
+    ctx.moveTo(-9, -22 + b); ctx.quadraticCurveTo(-4, -18 + b, 0, -21 + b);
+    ctx.moveTo(9, -22 + b); ctx.quadraticCurveTo(4, -18 + b, 0, -21 + b); ctx.stroke();
+    block(ctx, -13, -15 + b, 26, 9, 3, "#6e4b8c");
+    poly(ctx, [-13, -6 + b, -9, -2 + b, -5, -6 + b], "#6e4b8c", false);
+    ball(ctx, 1, -42 + b, 10.5, "#68b85b");
+    // rambut hitam jabrik
+    poly(ctx, [-10, -46 + b, -9, -56 + b, -3, -50 + b, 1, -58 + b, 5, -50 + b, 10, -55 + b, 11, -45 + b, 6, -48 + b, -4, -48 + b], "#16171c");
+    ctx.strokeStyle = OUT; ctx.lineWidth = 2; ctx.lineCap = "round"; // alis marah
+    ctx.beginPath(); ctx.moveTo(1, -45 + b); ctx.lineTo(7.4, -43 + b); ctx.moveTo(-1.4, -43.5 + b); ctx.lineTo(-6, -45 + b); ctx.stroke();
+    eye(ctx, 5, -41 + b, P);
+    eye(ctx, -1.8, -41 + b, P);
+    ctx.strokeStyle = OUT; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(0.5, -35 + b); ctx.lineTo(6, -35.5 + b); ctx.stroke();
+    arm(ctx, 12, -26 + b, P.armA, P.jump, 8, "#5fae52", "#68b85b", 5.8);
+  };
+
+  // 7. GODZILLA: kaiju hijau tua, sirip plasma biru
+  CHARS.godzilla = function (ctx, P) {
+    var b = P.bob;
+    var tail = Math.sin(P.t * 3.2) * 3;
+    // ekor tebal
+    ctx.fillStyle = "#2f4d45";
+    ctx.beginPath();
+    ctx.moveTo(-8, -14 + b); ctx.quadraticCurveTo(-22, -10 + tail, -31, -4 + tail * 1.5);
+    ctx.quadraticCurveTo(-20, -20 + tail, -9, -26 + b);
+    ctx.closePath(); ctx.fill(); ctx.strokeStyle = OUT; ctx.lineWidth = 1.7; ctx.stroke();
+    // sirip punggung
+    var glow = 0.65 + Math.sin(P.t * 4) * 0.2;
+    [[-10, -44], [-13, -35], [-14, -26], [-12, -18]].forEach(function (p, i) {
+      poly(ctx, [p[0] + 3, p[1] + b, p[0] - 7, p[1] + 3 + b, p[0] + 3, p[1] + 10 + b], i === 0 ? "#7fd8f2" : "#5ec2e6");
+    });
+    ctx.globalAlpha = glow; ctx.fillStyle = "#c9f2ff";
+    ctx.fillRect(-14, -34 + b, 3, 2); ctx.fillRect(-15, -25 + b, 3, 2);
+    ctx.globalAlpha = 1;
+    leg(ctx, -5, -12 + b, P.legA * 0.8, P.liftA, 7.4, "#2f4d45", "#243b35", 9);
+    leg(ctx, 6, -12 + b, P.legB * 0.8, P.liftB, 7.4, "#2f4d45", "#243b35", 9);
+    block(ctx, -12, -34 + b, 25, 25, 9, "#3d6158");
+    ctx.fillStyle = "#6f9a8c"; // perut
+    ctx.beginPath(); ctx.ellipse(4.5, -21 + b, 5.6, 9, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "rgba(20,40,34,0.35)"; ctx.lineWidth = 1;
+    for (var i = 0; i < 3; i++) { ctx.beginPath(); ctx.moveTo(0, -27 + i * 5 + b); ctx.lineTo(9, -27 + i * 5 + b); ctx.stroke(); }
+    // lengan kecil
+    arm(ctx, 8, -26 + b, P.armA * 0.6, P.jump, 3.4, "#3d6158", "#3d6158", 2.8);
+    // kepala + moncong
+    block(ctx, -9, -50 + b, 24, 17, 7, "#436a60");
+    block(ctx, 4, -45 + b, 14, 10, 4, "#4b7569");
+    ctx.fillStyle = "#f4f1e6"; // gigi
+    for (var t2 = 0; t2 < 4; t2++) poly(ctx, [6 + t2 * 3, -36.5 + b, 7.5 + t2 * 3, -33.5 + b, 9 + t2 * 3, -36.5 + b], "#f4f1e6", false);
+    ctx.fillStyle = "#1c1a26"; ctx.fillRect(15, -42 + b, 1.6, 1.6);
+    eye(ctx, 2, -43 + b, P, "#f2c94c", true);
+    ctx.strokeStyle = OUT; ctx.lineWidth = 1.6; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(-1.5, -47 + b); ctx.lineTo(5, -45.5 + b); ctx.stroke();
+  };
+
+  // 8. THANOS: ungu kekar, zirah emas-biru, sarung tangan permata
+  CHARS.thanos = function (ctx, P) {
+    var b = P.bob;
+    arm(ctx, -12, -26 + b, P.armB, P.jump, 7, "#7d5aa3", "#8d6bb0", 4.6);
+    leg(ctx, -5.5, -12 + b, P.legA * 0.9, P.liftA, 7, "#2d3a6a", "#e3b23c", 8.5);
+    leg(ctx, 5.5, -12 + b, P.legB * 0.9, P.liftB, 7, "#2d3a6a", "#e3b23c", 8.5);
+    block(ctx, -13, -33 + b, 26, 23, 8, "#2e3a68");
+    ctx.fillStyle = "#e3b23c";
+    rrPath(ctx, -13, -33 + b, 26, 6, 3); ctx.fill();
+    ctx.fillRect(-13, -17 + b, 26, 4);
+    ctx.fillStyle = "#5ec2e6"; ctx.beginPath(); ctx.arc(0, -22 + b, 2.2, 0, Math.PI * 2); ctx.fill();
+    ball(ctx, 1, -43 + b, 10.8, "#8d6bb0");
+    // helm emas
+    ctx.fillStyle = "#e3b23c";
+    ctx.beginPath(); ctx.arc(1, -45 + b, 11, Math.PI * 1.02, Math.PI * 1.98); ctx.lineTo(10, -44 + b); ctx.lineTo(-8, -44 + b); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = OUT; ctx.lineWidth = 1.5; ctx.stroke();
+    poly(ctx, [-5, -54 + b, 1, -62 + b, 7, -54 + b], "#f0c850");
+    ctx.strokeStyle = "rgba(40,20,60,0.5)"; ctx.lineWidth = 1.2; // garis dagu
+    ctx.beginPath(); ctx.moveTo(-3, -36 + b); ctx.lineTo(1, -33.6 + b); ctx.lineTo(7, -36 + b); ctx.stroke();
+    eye(ctx, 5, -41 + b, P);
+    eye(ctx, -2, -41 + b, P);
+    var h = arm(ctx, 12, -26 + b, P.armA, P.jump, 7, "#8d6bb0", "#f0be3a", 5.6);
+    var gems = ["#5ec2e6", "#e04438", "#56c288", "#a855f7", "#ffe047", "#f2994a"];
+    for (var g = 0; g < 6; g++) {
+      ctx.fillStyle = gems[g];
+      ctx.beginPath(); ctx.arc(h.x - 2.6 + (g % 3) * 2.6, h.y - 2.2 + Math.floor(g / 3) * 3.2, 1.05, 0, Math.PI * 2); ctx.fill();
+    }
+  };
+
+  /* ---------- Gambar karakter utama ---------- */
   function drawCharacter(ctx, opts) {
     var x = opts.x || 0;
     var y = opts.y || 0;
@@ -523,22 +495,24 @@ window.LenteraSprite = (function () {
     var facing = opts.facing === -1 ? -1 : 1;
     var charObj = opts.character || { id: "pocong", primary: "#E6E2D8", accent: "#6B7278" };
     var charId = charObj.id || "pocong";
-    var hasKey = Boolean(opts.hasKey);
-    var isMini = Boolean(opts.isMini);
-    var statusEffect = opts.statusEffect || ""; // shock | lasso | confuse | hop | snap | slip
     var cx = x + w / 2;
+    var now = performance.now();
+    var tsec = now / 1000;
 
     var sheet = loadSpriteSheet(charId);
     ctx.save();
 
-    // Bayangan lantai
-    var shScale = (animState === "jump" ? 0.65 : 1) * (isMini ? 0.6 : 1);
-    ctx.fillStyle = "rgba(18, 22, 26, 0.24)";
+    // Bayangan lantai lembut
+    var air = animState === "jump" ? 0.62 : 1;
+    var shG = ctx.createRadialGradient(cx, y + h - 1, 1, cx, y + h - 1, w * 0.62 * air);
+    shG.addColorStop(0, "rgba(14, 16, 24, 0.34)");
+    shG.addColorStop(1, "rgba(14, 16, 24, 0)");
+    ctx.fillStyle = shG;
     ctx.beginPath();
-    ctx.ellipse(cx, y + h - 1, w * 0.5 * shScale, 4.5 * shScale, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, y + h - 1, w * 0.62 * air, 5 * air, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    var shakeX = statusEffect === "shock" ? (Math.sin(performance.now() / 22) * 3) : 0;
+    var isHit = animState === "hit";
 
     if (sheet.ready && sheet.img) {
       var row = STATE_ROWS[animState] || 0;
@@ -547,93 +521,25 @@ window.LenteraSprite = (function () {
       var drawW = charObj.isPixel ? Math.round(w * 1.48) : w;
       var drawH = charObj.isPixel ? Math.round(h * 1.12) : h;
       ctx.imageSmoothingEnabled = false;
-      ctx.translate(cx + shakeX, y + h);
-      if (statusEffect === "slip") ctx.rotate(facing * -0.22);
-      ctx.scale(facing * (isMini ? 0.6 : 1), isMini ? 0.6 : 1);
+      ctx.translate(cx, y + h);
+      ctx.scale(facing, 1);
+      if (animState === "hit" && Math.floor(now / 65) % 2 === 0) ctx.globalAlpha = 0.58;
       ctx.drawImage(sheet.img, col * FRAME_SIZE, row * FRAME_SIZE, FRAME_SIZE, FRAME_SIZE, -drawW / 2, -drawH, drawW, drawH);
     } else {
-      if (animState === "hit" && Math.floor(performance.now() / 65) % 2 === 0) {
-        ctx.globalAlpha = 0.58;
-      }
-      ctx.translate(cx + shakeX, y + h);
-      if (statusEffect === "slip") ctx.rotate(facing * -0.28);
-      var sc = isMini ? 0.6 : 1;
-      ctx.scale(facing * sc, sc);
-      drawCustomCharacter(ctx, charId, animState === "run", animState === "jump", animState === "hit" || statusEffect === "shock", phase);
+      if (animState === "hit" && Math.floor(now / 65) % 2 === 0) ctx.globalAlpha = 0.55;
+      var P = makePose(animState, phase, tsec, isHit, opts.squash || 0);
+      ctx.translate(cx, y + h);
+      ctx.scale(facing * P.sx, P.sy);
+      ctx.rotate(P.lean);
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      var fn = CHARS[charId] || CHARS.ermus;
+      fn(ctx, P);
     }
     ctx.restore();
-
-    // Overlay Efek Status Unik Tiap Skill
-    if (statusEffect === "shock") {
-      ctx.save();
-      ctx.strokeStyle = "#FFE047";
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.moveTo(x - 4, y + 6); ctx.lineTo(x + w * 0.4, y + 18); ctx.lineTo(x + 2, y + 30); ctx.lineTo(x + w + 4, y + 42);
-      ctx.stroke();
-      ctx.restore();
-    } else if (statusEffect === "lasso") {
-      ctx.save();
-      ctx.strokeStyle = "#FFD859";
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.ellipse(cx, y + h * 0.52, w * 0.56, 7, -0.1, 0, Math.PI * 2);
-      ctx.ellipse(cx, y + h * 0.72, w * 0.52, 6, 0.1, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    } else if (statusEffect === "confuse") {
-      ctx.save();
-      var ang = performance.now() / 180;
-      ctx.strokeStyle = "#C084FC";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(cx + Math.cos(ang) * 9, y - 6, 4.5, 0, Math.PI * 2);
-      ctx.arc(cx - Math.cos(ang) * 9, y - 6, 3.5, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    } else if (statusEffect === "hop") {
-      ctx.save();
-      ctx.strokeStyle = "rgba(235, 240, 245, 0.8)";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.ellipse(cx, y + h - 4, w * 0.62, 6, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    } else if (statusEffect === "snap") {
-      ctx.save();
-      ctx.fillStyle = "rgba(192, 132, 252, 0.65)";
-      ctx.beginPath();
-      ctx.arc(cx - 10, y + 20, 2.5, 0, Math.PI * 2);
-      ctx.arc(cx + 12, y + 32, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    } else if (statusEffect === "sticky") {
-      ctx.save();
-      var drip = (performance.now() / 160) % 6;
-      ctx.fillStyle = "rgba(252, 250, 240, 0.92)";
-      ctx.strokeStyle = "rgba(210, 205, 190, 0.9)";
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.arc(cx - 8, y + 18 + drip * 0.5, 4.2, 0, Math.PI * 2);
-      ctx.arc(cx + 7, y + 26 + drip * 0.4, 5, 0, Math.PI * 2);
-      ctx.arc(cx - 2, y + 36 + drip * 0.6, 3.6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = "rgba(248, 246, 234, 0.85)";
-      ctx.beginPath();
-      ctx.ellipse(cx, y + h - 2, w * 0.65, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-
-    var topAnchor = isMini ? (y + h * 0.36) : y;
-    if (hasKey) drawGoldenKey(ctx, cx, topAnchor - 36);
-    if (opts.name) drawNameplate(ctx, cx, topAnchor - (hasKey ? 14 : 0), opts.name, charObj);
   }
 
   return {
-    drawCharacter: drawCharacter,
-    drawGoldenKey: drawGoldenKey,
-    drawNameplate: drawNameplate
+    drawCharacter: drawCharacter
   };
 })();

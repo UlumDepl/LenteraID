@@ -91,18 +91,9 @@ window.LenteraAntiCheat = (function () {
     document.removeEventListener("contextmenu", blockCopy);
   }
 
-  function getStats() {
-    return {
-      cheatCount: cheatCount,
-      awaySeconds: awaySeconds,
-      status: classify(cheatCount, awaySeconds)
-    };
-  }
-
   return {
     start: start,
     stop: stop,
-    classify: classify,
-    getStats: getStats
+    classify: classify
   };
 })();

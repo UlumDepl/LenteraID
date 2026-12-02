@@ -10,12 +10,12 @@
 
 const GOOGLE_JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const MAX_BODY_BYTES = 65536; // 64 KB
-const MODEL_WHITELIST = [
+const MODEL_WHITELIST = [ 
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
   "gemini-2.5-flash-lite",
-  "gemini-2.5-flash",
-  "gemini-3.0-flash",
-  "gemini-3-flash-preview",
-  "gemini-flash-latest"
+   "gemini-2.5-flash"
 ];
 
 let cachedJwks = null;

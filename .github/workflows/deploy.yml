@@ -2,8 +2,7 @@ name: Deploy Lentera ID
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
       - '.github/workflows/deploy.yml'
       - 'index.html'
@@ -26,22 +25,27 @@ concurrency:
 
 jobs:
   build:
-    name: Build, Audit & Minify
+    name: Build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
-      - name: Setup GitHub Pages
+      - name: Configure Pages
         uses: actions/configure-pages@v6
         with:
           enablement: true
 
-      - name: Siapkan berkas publik ke dist/
+      - name: Prepare assets
         run: |
           set -euo pipefail
           rm -rf dist
@@ -52,14 +56,14 @@ jobs:
           find dist -type f \( -name 'README.txt' -o -name '*.map' -o -name '.DS_Store' -o -name 'Thumbs.db' \) -delete
           touch dist/.nojekyll
 
-      - name: Validasi sintaks JS sebelum minify
+      - name: Validate JS
         run: |
           set -euo pipefail
           while IFS= read -r -d '' file; do
             node --check "$file"
           done < <(find dist/js -type f -name '*.js' -print0)
 
-      - name: Bangun dist/js/env.js dari GitHub Secrets
+      - name: Generate env secrets
         env:
           ENGINE_PROXY_URL: ${{ secrets.ENGINE_PROXY_URL }}
           FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
@@ -75,8 +79,8 @@ jobs:
           bun -e '
             import fs from "node:fs";
             const warn = (msg) => console.log("::warning::" + msg);
-            if (!process.env.ENGINE_PROXY_URL) warn("Secret ENGINE_PROXY_URL masih kosong; fitur chat AI live butuh URL Cloudflare Worker.");
-            if (!process.env.FIREBASE_API_KEY || !process.env.FIREBASE_PROJECT_ID) warn("Secret Firebase belum lengkap; login Google dan Firestore tidak akan aktif.");
+            if (!process.env.ENGINE_PROXY_URL) warn("Secret ENGINE_PROXY_URL is empty; live AI chat feature requires a Cloudflare Worker URL.");
+            if (!process.env.FIREBASE_API_KEY || !process.env.FIREBASE_PROJECT_ID) warn("Firebase secrets are incomplete; Google login and Firestore will not function.");
             const cfg = {
               ENGINE_PROXY_URL: (process.env.ENGINE_PROXY_URL || "").trim(),
               FIREBASE_CONFIG: {
@@ -93,7 +97,7 @@ jobs:
             fs.writeFileSync("dist/js/env.js", "window.LENTERA_ENV=" + JSON.stringify(cfg) + ";\n");
           '
 
-      - name: Auto-minify JS, CSS, HTML & cache-busting
+      - name: Minify assets
         env:
           BUILD_SHA: ${{ github.sha }}
         run: |
@@ -114,7 +118,7 @@ jobs:
 
           const minifyHtml = htmlMin.minify || htmlMin.default?.minify;
           if (typeof minifyHtml !== "function") {
-            throw new Error("html-minifier-terser gagal dimuat.");
+            throw new Error("html-minifier-terser failed to load.");
           }
 
           const workspace = process.argv[2];
@@ -175,14 +179,14 @@ jobs:
           bun /tmp/lentera-tools/minify.mjs "$GITHUB_WORKSPACE"
           cd "$GITHUB_WORKSPACE"
           AFTER_BYTES=$(du -sb dist | awk '{print $1}')
-          echo "Ukuran dist/: ${BEFORE_BYTES} bytes -> ${AFTER_BYTES} bytes"
+          echo "Build footprint: ${BEFORE_BYTES} bytes -> ${AFTER_BYTES} bytes"
 
-      - name: Audit keamanan & stabilitas hasil build
+      - name: Security audit
         run: |
           set -euo pipefail
-          test -f dist/.nojekyll || { echo "ERROR: dist/.nojekyll tidak ditemukan"; exit 1; }
+          test -f dist/.nojekyll || { echo "ERROR: dist/.nojekyll not found"; exit 1; }
           for f in dist/index.html dist/admin.html dist/copyright.html dist/css/style.css dist/js/app.js dist/js/env.js; do
-            test -s "$f" || { echo "ERROR: Berkas wajib hilang atau kosong: $f"; exit 1; }
+            test -s "$f" || { echo "ERROR: Required file is missing or empty: $f"; exit 1; }
           done
 
           while IFS= read -r -d '' file; do
@@ -190,30 +194,30 @@ jobs:
           done < <(find dist/js -type f -name '*.js' -print0)
 
           if grep -Eq 'LOCAL_GEMINI_API_KEY|GEMINI_API_KEY|AQ\.' dist/js/env.js; then
-            echo "ERROR: Token Gemini terdeteksi di dist/js/env.js! Build dibatalkan."
+            echo "ERROR: Gemini token detected in dist/js/env.js! Build aborted."
             exit 1
           fi
           if grep -rnE 'AQ\.Ab8' dist/; then
-            echo "ERROR: Token Vertex AI terdeteksi di hasil build publik dist/! Build dibatalkan."
+            echo "ERROR: Vertex AI token detected in public build dist/! Build aborted."
             exit 1
           fi
           if [ -d dist/worker ] || [ -f dist/firestore.rules ] || [ -f dist/database.rules.json ]; then
-            echo "ERROR: Berkas backend/rules ikut masuk ke dist/! Build dibatalkan."
+            echo "ERROR: Backend/rules files leaked into dist/! Build aborted."
             exit 1
           fi
 
           for h in dist/index.html dist/admin.html dist/copyright.html; do
-            grep -q 'Content-Security-Policy' "$h" || { echo "ERROR: Header CSP hilang di $h"; exit 1; }
+            grep -q 'Content-Security-Policy' "$h" || { echo "ERROR: CSP header missing in $h"; exit 1; }
           done
-          echo "Audit keamanan & stabilitas: LOLOS."
+          echo "Security and stability audit: PASSED."
 
-      - name: Upload artifact GitHub Pages
-        uses: actions/upload-pages-artifact@v3
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v5
         with:
           path: dist
 
   deploy:
-    name: Deploy Lentera ID (Web & Worker)
+    name: Deploy
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -221,11 +225,11 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Deploy Cloudflare Worker (Backend AI)
-        uses: cloudflare/wrangler-action@v3
+      - name: Deploy Worker
+        uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -235,6 +239,6 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
-      - name: Deploy to GitHub Pages (Frontend Web)
+      - name: Deploy to Pages
         id: deployment
         uses: actions/deploy-pages@v5

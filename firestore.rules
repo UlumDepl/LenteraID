@@ -132,13 +132,17 @@ service cloud.firestore {
         && request.resource.data.playerCount is int
         && request.resource.data.playerCount >= 0
         && request.resource.data.playerCount <= request.resource.data.maxPlayers
+        && request.resource.data.status in ["waiting", "preparing", "playing", "finished"]
+        && (!("topicRequest" in request.resource.data)
+            || (request.resource.data.topicRequest is string && request.resource.data.topicRequest.size() <= 120))
         && (
           (
             resource.data.hostUid == request.auth.uid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              "status", "gameType", "difficulty", "subject", "stageCount", "questionsPerStage",
+              "status", "gameType", "difficulty", "subject", "fallbackSubject", "stageCount", "questionsPerStage",
               "hostMode", "teams", "missionData", "seed", "maxPlayers", "playerCount",
-              "hostUid", "hostName", "startedAt", "updatedAt", "expiresAt"
+              "hostUid", "hostName", "startedAt", "finishedAt", "updatedAt", "expiresAt",
+              "topicRequest"
             ])
           )
           ||
@@ -161,22 +165,39 @@ service cloud.firestore {
       );
 
       match /players/{playerId} {
+        function roomDoc(code) {
+          return get(/databases/$(database)/documents/mabar_rooms/$(code)).data;
+        }
+
+        // Field yang boleh diubah pemain untuk dirinya sendiri.
+        // kicked, warnMessage, penaltyPoints, uid, joinedAt hanya boleh diubah host/admin.
+        function selfEditableKeys() {
+          return [
+            "name", "characterId", "score", "stage", "missionsDone",
+            "finished", "cheatCount", "awaySeconds", "updatedAt", "finishedAt"
+          ];
+        }
+
         allow read: if isSignedIn() && isNotBlocked();
 
+        // existsAfter: ruang boleh dibuat di transaksi yang sama (host membuat ruang + dokumen dirinya).
         allow create: if isAdmin()
           || (
             isSignedIn()
             && isNotBlocked()
             && request.auth.uid == playerId
             && request.resource.data.uid == playerId
-            && isValidScore(request.resource.data.score)
+            && existsAfter(/databases/$(database)/documents/mabar_rooms/$(roomCode))
+            && request.resource.data.score == 0
+            && request.resource.data.kicked == false
+            && request.resource.data.penaltyPoints == 0
           );
 
         allow update: if isAdmin()
           || (
             isSignedIn()
             && isNotBlocked()
-            && get(/databases/$(database)/documents/mabar_rooms/$(roomCode)).data.hostUid == request.auth.uid
+            && roomDoc(roomCode).hostUid == request.auth.uid
           )
           || (
             isSignedIn()
@@ -184,11 +205,14 @@ service cloud.firestore {
             && request.auth.uid == playerId
             && request.resource.data.uid == playerId
             && isValidScore(request.resource.data.score)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(selfEditableKeys())
           );
 
+        // Pemain yang sudah di-kick tidak bisa menghapus dokumennya sendiri
+        // (agar tidak bisa masuk lagi dengan data bersih).
         allow delete: if isAdmin()
-          || (isSignedIn() && request.auth.uid == playerId)
-          || (isSignedIn() && get(/databases/$(database)/documents/mabar_rooms/$(roomCode)).data.hostUid == request.auth.uid);
+          || (isSignedIn() && request.auth.uid == playerId && resource.data.kicked != true)
+          || (isSignedIn() && roomDoc(roomCode).hostUid == request.auth.uid);
       }
     }
 

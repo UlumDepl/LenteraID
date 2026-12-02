@@ -1,8 +1,10 @@
 /**
  * Controller Utama Web Pengguna Lentera ID
- * - Masuk khusus menggunakan akun Google (Firebase Auth).
- * - Obrolan lintas 8 mata kuliah dengan Bahasa Indonesia sebagai konteks utama + KaTeX + sanitasi whitelist.
- * - Terhubung penuh ke Arena Game (Lentera Kuis & Lentera Park), Mabar, Moderator Anti-Curang, dan Lemari Skin.
+ * - Masuk khusus menggunakan akun Google.
+ * - Chatbot Bahasa Indonesia (EYD V & KBBI) dengan persona mentor yang luwes, quick suggestions SARAN, dan sanitasi output.
+ * - Onboarding profil saat login pertama kali (nama panggilan + karakter awal gratis).
+ * - Tautan Panel Admin hanya tampil untuk akun yang terdaftar di CONFIG.ADMIN_EMAILS.
+ * - Terhubung ke Arena Game, Mabar, dan Moderator Anti-Curang secara independen.
  */
 (function () {
   var CFG = window.LENTERA_CONFIG;
@@ -19,7 +21,7 @@
   var unsubscribeUserDoc = null;
   var heartbeatTimer = null;
   var currentView = "chat";
-  var activeChatSubject = "indonesia";
+  var isSendingChat = false;
 
   var chatSessions = [];
   var activeSessionId = null;
@@ -38,7 +40,7 @@
   var viewSubtitle = document.getElementById("view-subtitle");
   var blockedBanner = document.getElementById("blocked-banner");
   var blockedReason = document.getElementById("blocked-reason");
-  var chatSubjectSelect = document.getElementById("chat-subject-select");
+
   var chatMessages = document.getElementById("chat-messages");
   var chatForm = document.getElementById("chat-form");
   var chatInput = document.getElementById("chat-input");
@@ -114,7 +116,7 @@
 
   function renderCleanOutput(text) {
     var safe = escapeHtml(text);
-    safe = safe.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function (_, lang, code) {
+    safe = safe.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function (_, __, code) {
       return "\n<pre><code>" + code.trim() + "</code></pre>\n";
     });
     safe = safe.replace(/`([^`]+)`/g, "<code>$1</code>");
@@ -161,49 +163,11 @@
     return sanitizeAllowedHtml(html.join("\n"));
   }
 
-  /**
-   * Merender ekspresi LaTeX ($...$ / $$...$$) di dalam gelembung pesan bot memakai KaTeX.
-   */
-  function applyKatexToContainer(el) {
-    if (!el || !window.katex || typeof window.katex.render !== "function") return;
-    var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
-    var nodes = [];
-    var n;
-    while ((n = walker.nextNode())) {
-      if (n.parentElement && (n.parentElement.tagName === "CODE" || n.parentElement.tagName === "PRE")) continue;
-      if (n.nodeValue && n.nodeValue.indexOf("$") !== -1) nodes.push(n);
-    }
-    nodes.forEach(function (textNode) {
-      var val = textNode.nodeValue;
-      var rx = /(\$\$[^$]+\$\$|\$[^$\n]+\$)/g;
-      var last = 0;
-      var match;
-      var frag = document.createDocumentFragment();
-      var touched = false;
-      while ((match = rx.exec(val)) !== null) {
-        touched = true;
-        if (match.index > last) frag.appendChild(document.createTextNode(val.slice(last, match.index)));
-        var tok = match[0];
-        var isDisplay = tok.startsWith("$$");
-        var expr = isDisplay ? tok.slice(2, -2).trim() : tok.slice(1, -1).trim();
-        var span = document.createElement("span");
-        try { window.katex.render(expr, span, { throwOnError: false, displayMode: isDisplay }); }
-        catch (e) { span.textContent = CONTENT.formatMathReadable ? CONTENT.formatMathReadable(expr) : expr; }
-        frag.appendChild(span);
-        last = rx.lastIndex;
-      }
-      if (touched) {
-        if (last < val.length) frag.appendChild(document.createTextNode(val.slice(last)));
-        textNode.parentNode.replaceChild(frag, textNode);
-      }
-    });
-  }
-
   // === Presence Heartbeat ===
   function getActivityLabel() {
     if (currentView === "quiz") return MABAR.isInRoom() ? "Bermain bersama di Arena Game" : "Bermain di Arena Game";
     if (currentView === "copyright") return "Melihat Halaman Hak Cipta";
-    return "Belajar " + CONTENT.getSubjectName(activeChatSubject);
+    return "Belajar Bahasa Indonesia";
   }
 
   function pushPresence(isOnline, customActivity) {
@@ -280,7 +244,7 @@
     } else {
       blockedBanner.classList.add("hidden");
       chatInput.disabled = false;
-      btnSend.disabled = false;
+      btnSend.disabled = isSendingChat;
     }
   }
 
@@ -302,7 +266,7 @@
     var session = {
       id: "chat_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
       title: STR.nav.newChat,
-      subject: activeChatSubject,
+      subject: "indonesia",
       messages: [],
       updatedAt: Date.now()
     };
@@ -347,10 +311,6 @@
       title.textContent = sess.title || STR.nav.newChat;
       title.addEventListener("click", function () {
         activeSessionId = sess.id;
-        if (sess.subject && chatSubjectSelect) {
-          activeChatSubject = sess.subject;
-          chatSubjectSelect.value = sess.subject;
-        }
         renderHistorySidebar();
         renderActiveChat();
         if (currentView !== "chat") switchView("chat");
@@ -374,54 +334,98 @@
     });
   }
 
-  function buildChatContextForGame() {
-    var sess = getActiveSession();
-    if (!sess || !sess.messages || sess.messages.length === 0) {
-      return { text: "", preview: "", subject: activeChatSubject };
+  function parseChatSuggestions(rawText) {
+    if (ENGINE && typeof ENGINE.parseSuggestions === "function") {
+      return ENGINE.parseSuggestions(rawText);
     }
-    var transcript = sess.messages.slice(-10).map(function (m) {
-      return (m.role === "user" ? "Pengguna: " : "Lentera: ") + m.text;
-    }).join("\n");
-    var preview = 'Topik: "' + (sess.title || "Diskusi Terakhir") + '" (' + CONTENT.getSubjectName(sess.subject || activeChatSubject) + ')';
-    return { text: transcript, preview: preview, subject: sess.subject || activeChatSubject };
+    var text = String(rawText || "").trim();
+    if (!text) return { text: "", suggestions: [] };
+
+    var lines = text.split(/\r?\n/);
+    var saranLineIdx = -1;
+    var saranPayload = "";
+
+    for (var i = lines.length - 1; i >= 0; i--) {
+      var match = lines[i].trim().match(/^(?:\*\*)?SARAN(?:\*\*)?\s*:\s*(.*)$/i);
+      if (match) {
+        saranLineIdx = i;
+        saranPayload = match[1] || "";
+        break;
+      }
+    }
+
+    if (saranLineIdx === -1) {
+      return { text: text, suggestions: [] };
+    }
+
+    var mainText = lines
+      .slice(0, saranLineIdx)
+      .filter(function (line) { return !/^\s*(?:\*\*)?SARAN(?:\*\*)?\s*:/i.test(line); })
+      .join("\n")
+      .trim();
+
+    var suggestions = saranPayload
+      .split("|")
+      .map(function (item) {
+        return item
+          .replace(/^\s*(?:[-*\u2022]|\d+[.)])\s*/, "")
+          .replace(/^\*\*|\*\*$/g, "")
+          .trim();
+      })
+      .filter(function (item) { return item.length > 0; });
+
+    return {
+      text: mainText,
+      suggestions: suggestions.length === 3 ? suggestions : []
+    };
   }
 
-  function updateQuickGameButton() {
-    var ctx = buildChatContextForGame();
-    GAME_MGR.syncChatContext(ctx.text, ctx.preview, ctx.subject);
+  function triggerChatSubmit() {
+    if (!chatForm) return;
+    if (typeof chatForm.requestSubmit === "function") {
+      chatForm.requestSubmit();
+    } else {
+      chatForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    }
   }
 
-  function appendMessageBubble(msgObj, offerGameBtn) {
+  function appendMessageBubble(msgObj) {
     var div = document.createElement("div");
     div.className = "msg " + (msgObj.role === "user" ? "msg-user" : "msg-bot");
 
     var body = document.createElement("div");
     body.className = "msg-body";
+    var parsed = msgObj.role === "bot" ? parseChatSuggestions(msgObj.text) : { text: msgObj.text, suggestions: [] };
     if (msgObj.role === "user") {
       body.textContent = msgObj.text;
     } else {
-      body.innerHTML = renderCleanOutput(msgObj.text);
-      applyKatexToContainer(body);
+      body.innerHTML = renderCleanOutput(parsed.text || msgObj.text);
     }
     div.appendChild(body);
 
-    if (offerGameBtn && msgObj.role === "bot") {
-      var actions = document.createElement("div");
-      actions.className = "msg-actions";
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "btn btn-accent btn-sm";
-      btn.textContent = STR.chat.playFromChatBtn;
-      btn.addEventListener("click", launchGameFromCurrentChat);
-      actions.appendChild(btn);
-      div.appendChild(actions);
+    if (msgObj.role === "bot" && parsed.suggestions.length === 3) {
+      var chips = document.createElement("div");
+      chips.className = "chat-suggestion-chips";
+      parsed.suggestions.forEach(function (suggestion) {
+        var chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "chat-suggestion-chip";
+        chip.textContent = suggestion;
+        chip.addEventListener("click", function () {
+          if (isSendingChat || chatInput.disabled) return;
+          chatInput.value = suggestion;
+          chatInput.dispatchEvent(new Event("input", { bubbles: true }));
+          triggerChatSubmit();
+        });
+        chips.appendChild(chip);
+      });
+      div.appendChild(chips);
     }
 
     var meta = document.createElement("div");
     meta.className = "msg-meta";
     meta.textContent = msgObj.time || new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
     div.appendChild(meta);
-
     chatMessages.appendChild(div);
     chatMessages.scrollTop = chatMessages.scrollHeight;
     return div;
@@ -437,6 +441,23 @@
     return div;
   }
 
+  function getFirstName() {
+    var full = currentUser && currentUser.name ? String(currentUser.name).trim() : "";
+    var first = full.split(/\s+/)[0] || "";
+    return (first && first !== "Pengguna") ? first : "teman";
+  }
+
+  function getWelcomeTitle() {
+    var welcome = CFG.CHAT_WELCOME || {};
+    var raw = String(welcome.title || STR.chat.welcomeTitle || "Halo!");
+    return raw.split("{nama}").join(getFirstName());
+  }
+
+  function getWelcomeDesc() {
+    var welcome = CFG.CHAT_WELCOME || {};
+    return String(welcome.desc || STR.chat.welcomeDesc || "");
+  }
+
   function renderActiveChat() {
     chatMessages.textContent = "";
     var sess = getActiveSession();
@@ -447,26 +468,19 @@
         '<div class="brand-icon">' +
         '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>' +
         '</div>' +
-        '<h3>' + escapeHtml(STR.chat.welcomeTitle) + '</h3>' +
-        '<p>' + escapeHtml(STR.chat.welcomeDesc) + '</p>';
+        '<h3>' + escapeHtml(getWelcomeTitle()) + '</h3>' +
+        '<p>' + escapeHtml(getWelcomeDesc()) + '</p>';
       chatMessages.appendChild(hero);
     } else {
-      sess.messages.forEach(function (m, idx) {
-        var isLastBot = m.role === "bot" && idx === sess.messages.length - 1;
-        appendMessageBubble(m, isLastBot && sess.messages.length >= 2);
+      sess.messages.forEach(function (m) {
+        appendMessageBubble(m);
       });
     }
-    updateQuickGameButton();
-  }
-
-  function launchGameFromCurrentChat() {
-    var ctx = buildChatContextForGame();
-    switchView("quiz");
-    GAME_MGR.startFromChatContext(ctx.text, ctx.preview, ctx.subject);
   }
 
   async function handleChatSubmit(e) {
     e.preventDefault();
+    if (isSendingChat) return;
     syncBlockAndQuotaUI();
 
     if (!currentUser || currentUser.isBlocked || (currentUser.requests || 0) >= CFG.MAX_REQUESTS_PER_HOUR) return;
@@ -475,7 +489,7 @@
     if (!text) return;
 
     var sess = getActiveSession() || createNewSession(false);
-    sess.subject = activeChatSubject;
+    sess.subject = "indonesia";
     if (sess.messages.length === 0) {
       sess.title = text.length > 36 ? text.slice(0, 36) + "..." : text;
       chatMessages.textContent = "";
@@ -490,9 +504,10 @@
 
     chatInput.value = "";
     chatInput.style.height = "auto";
-    appendMessageBubble(userMsg, false);
+    appendMessageBubble(userMsg);
 
-    pushPresence(true, "Berdiskusi " + CONTENT.getSubjectName(activeChatSubject));
+    pushPresence(true, "Belajar Bahasa Indonesia");
+    isSendingChat = true;
     btnSend.disabled = true;
     var typingEl = appendTypingIndicator();
 
@@ -500,8 +515,9 @@
     var streamBody = null;
     try {
       var token = await FB.getIdToken();
-      var result = await ENGINE.sendChat(sess.messages, token, activeChatSubject, function (partialText) {
-        if (!partialText) return;
+      var result = await ENGINE.sendChat(sess.messages, token, "indonesia", function (partialText) {
+        var partialMain = parseChatSuggestions(partialText).text;
+        if (!partialMain) return;
         if (!streamBubble) {
           typingEl.remove();
           streamBubble = document.createElement("div");
@@ -511,9 +527,10 @@
           streamBubble.appendChild(streamBody);
           chatMessages.appendChild(streamBubble);
         }
-        streamBody.innerHTML = renderCleanOutput(partialText);
+        streamBody.innerHTML = renderCleanOutput(partialMain);
         chatMessages.scrollTop = chatMessages.scrollHeight;
       });
+
       if (typingEl && typingEl.parentNode) typingEl.remove();
       if (streamBubble && streamBubble.parentNode) streamBubble.remove();
 
@@ -528,28 +545,33 @@
       sess.updatedAt = Date.now();
       persistSessions();
 
-      appendMessageBubble(botMsg, sess.messages.length >= 2);
-      updateQuickGameButton();
+      appendMessageBubble(botMsg);
     } catch (err) {
       if (typingEl && typingEl.parentNode) typingEl.remove();
       if (streamBubble && streamBubble.parentNode) streamBubble.remove();
       if (err && err.quota) consumeChatQuota(err.quota);
       var errMsg = {
         role: "bot",
-        text: err.message || "Terjadi kendala saat menghubungi peladen. Silakan coba lagi sebentar.",
+        text: (err && err.message) || "Maaf, aku lagi sulit terhubung ke peladen. Coba kirim ulang sebentar lagi ya.",
         time: new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
       };
-      appendMessageBubble(errMsg, false);
-      showToast(err.message || "Gagal menghubungi peladen.", "error");
+      appendMessageBubble(errMsg);
+      showToast((err && err.message) || "Pesan belum terkirim. Coba lagi ya.", "error");
     } finally {
+      isSendingChat = false;
       syncBlockAndQuotaUI();
     }
   }
 
   // === Navigasi Halaman ===
   function switchView(viewName) {
+    if (!currentUser && viewName !== "copyright") {
+      appShell.classList.add("hidden");
+      loginScreen.classList.remove("hidden");
+      return;
+    }
     currentView = viewName;
-    document.querySelectorAll(".nav-item").forEach(function (btn) {
+    document.querySelectorAll(".nav-item[data-view]").forEach(function (btn) {
       btn.classList.toggle("active", btn.dataset.view === viewName);
     });
 
@@ -564,7 +586,7 @@
     } else if (viewName === "quiz") {
       viewTitle.textContent = STR.views.gameTitle;
       viewSubtitle.textContent = STR.views.gameSubtitle;
-      updateQuickGameButton();
+      refreshCarousels();
     } else if (viewName === "copyright") {
       GAME_MGR.stopTimer();
       viewTitle.textContent = STR.views.copyrightTitle;
@@ -585,34 +607,58 @@
     sidebarBackdrop.classList.add("hidden");
   }
 
+  function getCharacterById(id) {
+    var list = Array.isArray(CFG.CHARACTERS) ? CFG.CHARACTERS : [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === id) return list[i];
+    }
+    return null;
+  }
+
   function renderAvatarInto(el, userObj) {
     if (!el) return;
     el.textContent = "";
+    var displayName = (userObj && userObj.name) || "P";
+    var letter = displayName.charAt(0).toUpperCase();
+
+    // Urutan sumber: avatar karakter pilihan (setelah onboarding), lalu foto Google, lalu huruf awal nama.
+    var sources = [];
+    var ch = userObj && userObj.profileCompleted === true ? getCharacterById(userObj.selectedCharacter) : null;
+    if (ch && ch.avatar) sources.push({ url: ch.avatar, alt: "Avatar " + ch.name });
     if (userObj && userObj.photoURL && /^https:\/\//i.test(userObj.photoURL)) {
-      var img = document.createElement("img");
-      img.src = userObj.photoURL;
-      img.alt = "Foto profil";
-      img.referrerPolicy = "no-referrer";
-      el.appendChild(img);
-    } else {
-      var displayName = (userObj && userObj.name) || "P";
-      el.textContent = displayName.charAt(0).toUpperCase();
+      sources.push({ url: userObj.photoURL, alt: "Foto profil" });
     }
+
+    function tryNext(index) {
+      if (index >= sources.length) { el.textContent = letter; return; }
+      var img = document.createElement("img");
+      img.alt = sources[index].alt;
+      img.referrerPolicy = "no-referrer";
+      img.addEventListener("error", function () {
+        el.textContent = "";
+        tryNext(index + 1);
+      }, { once: true });
+      img.src = sources[index].url;
+      el.appendChild(img);
+    }
+    tryNext(0);
   }
 
   function syncAccountIdentityUI() {
     if (!currentUser) return;
-    var displayName = AUTH_STORE.getMabarUsername() || currentUser.name || "Pengguna";
+    var displayName = currentUser.name || AUTH_STORE.getMabarUsername() || "Pengguna";
     currentUser.name = displayName;
-    document.getElementById("user-name").textContent = displayName;
-    document.getElementById("user-email").textContent = currentUser.email || "";
+    var nameEl = document.getElementById("user-name");
+    var emailEl = document.getElementById("user-email");
+    if (nameEl) nameEl.textContent = displayName;
+    if (emailEl) emailEl.textContent = currentUser.email || "";
     renderAvatarInto(document.getElementById("user-avatar"), currentUser);
   }
 
   function openProfileModal() {
     if (!currentUser || !profileModal) return;
     if (profileModalEmail) profileModalEmail.textContent = currentUser.email || "";
-    if (profileNameInput) profileNameInput.value = AUTH_STORE.getMabarUsername() || currentUser.name || "";
+    if (profileNameInput) profileNameInput.value = currentUser.name || AUTH_STORE.getMabarUsername() || "";
     renderAvatarInto(profileModalAvatar, currentUser);
     profileModal.classList.remove("hidden");
     if (profileNameInput) setTimeout(function () { profileNameInput.focus(); profileNameInput.select(); }, 30);
@@ -632,29 +678,279 @@
   if (profileNameForm) {
     profileNameForm.addEventListener("submit", async function (e) {
       e.preventDefault();
-      var nextName = (profileNameInput ? profileNameInput.value : "").trim().slice(0, 24);
-      if (!nextName) return;
+      var nextName = (profileNameInput ? profileNameInput.value : "").replace(/\s+/g, " ").trim();
+      if (nextName.length < 2 || nextName.length > 24) {
+        showToast("Nama panggilan harus 2 sampai 24 karakter ya.", "error");
+        return;
+      }
       AUTH_STORE.setMabarUsername(nextName);
       if (currentUser) {
         currentUser.name = nextName;
+        currentUser.displayName = nextName;
         AUTH_STORE.setCachedSession(currentUser);
         syncAccountIdentityUI();
         MABAR.updatePlayerName(nextName);
         if (currentUser.uid) {
           FB.updateUserProgress(currentUser.uid, { name: nextName });
         }
+        var sessNow = getActiveSession();
+        if (sessNow && sessNow.messages.length === 0) renderActiveChat();
       }
       closeProfileModal();
-      showToast("Nama akun berhasil diperbarui.", "success");
+      showToast("Nama panggilanmu sudah diperbarui.", "success");
     });
   }
 
-  // === Autentikasi Khusus Google (Sesi Instan Tanpa Layar "Memeriksa sesi masuk") ===
+  // === Hak Akses Panel Admin (hanya 3 akun di CONFIG.ADMIN_EMAILS) ===
+  function isAdminEmail(email) {
+    var target = String(email || "").trim().toLowerCase();
+    if (!target) return false;
+    var list = Array.isArray(CFG.ADMIN_EMAILS) ? CFG.ADMIN_EMAILS : [];
+    return list.some(function (adminEmail) {
+      return String(adminEmail || "").trim().toLowerCase() === target;
+    });
+  }
+
+  // Dipanggil dengan email pengguna yang sudah terverifikasi Firebase, atau "" untuk menyembunyikan semuanya.
+  function syncAdminLinks(verifiedEmail) {
+    var show = isAdminEmail(verifiedEmail);
+    document.querySelectorAll("[data-admin-link]").forEach(function (el) {
+      el.classList.toggle("hidden", !show);
+    });
+  }
+
+  // === Onboarding Profil (login pertama kali) ===
+  var onboardingModal = document.getElementById("onboarding-profile-modal");
+  var onboardingForm = document.getElementById("onboarding-form");
+  var onboardingNameInput = document.getElementById("onboarding-name-input");
+  var onboardingCharGrid = document.getElementById("onboarding-char-list");
+  var onboardingError = document.getElementById("onboarding-error");
+  var onboardingSubmit = document.getElementById("btn-onboarding-save");
+  var onboardingCharId = "";
+  var onboardingBusy = false;
+  var onboardingReturnFocus = null;
+
+  function isOnboardingOpen() {
+    return Boolean(onboardingModal && !onboardingModal.classList.contains("hidden"));
+  }
+
+  function getFreeCharacters() {
+    var list = Array.isArray(CFG.CHARACTERS) ? CFG.CHARACTERS : [];
+    return list.filter(function (c) { return c && c.price === 0; });
+  }
+
+  function showOnboardingError(message) {
+    if (!onboardingError) return;
+    onboardingError.textContent = message;
+    onboardingError.classList.remove("hidden");
+  }
+
+  function clearOnboardingError() {
+    if (!onboardingError) return;
+    onboardingError.textContent = "";
+    onboardingError.classList.add("hidden");
+  }
+
+  function setOnboardingCharacter(charId, moveFocus) {
+    onboardingCharId = charId;
+    if (!onboardingCharGrid) return;
+    onboardingCharGrid.querySelectorAll(".onboarding-char").forEach(function (btn) {
+      var selected = btn.getAttribute("data-char-id") === charId;
+      btn.setAttribute("aria-checked", selected ? "true" : "false");
+      btn.tabIndex = selected ? 0 : -1;
+      if (selected && moveFocus) btn.focus();
+    });
+  }
+
+  function renderOnboardingCharacters() {
+    if (!onboardingCharGrid) return;
+    onboardingCharGrid.textContent = "";
+    var free = getFreeCharacters();
+
+    free.forEach(function (ch, index) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "onboarding-char";
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", "false");
+      btn.setAttribute("data-char-id", ch.id);
+      btn.tabIndex = -1;
+
+      var art = document.createElement("span");
+      art.className = "onboarding-char-art";
+      function useSwatch() {
+        art.textContent = "";
+        art.style.backgroundColor = ch.primary || "";
+        art.style.borderColor = ch.accent || "";
+      }
+      if (ch.avatar) {
+        var img = document.createElement("img");
+        img.alt = "";
+        img.addEventListener("error", useSwatch, { once: true });
+        img.src = ch.avatar;
+        art.appendChild(img);
+      } else {
+        useSwatch();
+      }
+
+      var nameEl = document.createElement("strong");
+      nameEl.textContent = ch.name;
+      var skillEl = document.createElement("small");
+      skillEl.textContent = ch.skillName || "";
+
+      btn.appendChild(art);
+      btn.appendChild(nameEl);
+      btn.appendChild(skillEl);
+
+      btn.addEventListener("click", function () { setOnboardingCharacter(ch.id, false); });
+      btn.addEventListener("keydown", function (e) {
+        var step = 0;
+        if (e.key === "ArrowRight" || e.key === "ArrowDown") step = 1;
+        else if (e.key === "ArrowLeft" || e.key === "ArrowUp") step = -1;
+        if (!step) return;
+        e.preventDefault();
+        var nextIndex = (index + step + free.length) % free.length;
+        setOnboardingCharacter(free[nextIndex].id, true);
+      });
+
+      onboardingCharGrid.appendChild(btn);
+    });
+
+    if (free.length) setOnboardingCharacter(free[0].id, false);
+  }
+
+  function openOnboardingModal() {
+    if (!onboardingModal || !currentUser || isOnboardingOpen()) return;
+    renderOnboardingCharacters();
+    clearOnboardingError();
+
+    var suggestion = String(currentUser.name || "").trim().split(/\s+/)[0] || "";
+    if (suggestion === "Pengguna") suggestion = "";
+    if (onboardingNameInput) onboardingNameInput.value = suggestion.slice(0, 24);
+
+    onboardingReturnFocus = document.activeElement;
+    closeMobileSidebar();
+    onboardingModal.classList.remove("hidden");
+    if (onboardingNameInput) {
+      setTimeout(function () { onboardingNameInput.focus(); onboardingNameInput.select(); }, 30);
+    }
+  }
+
+  function closeOnboardingModal() {
+    if (!onboardingModal) return;
+    var wasOpen = isOnboardingOpen();
+    onboardingModal.classList.add("hidden");
+    onboardingBusy = false;
+    if (onboardingSubmit) { onboardingSubmit.disabled = false; onboardingSubmit.textContent = "Simpan & Mulai"; }
+    if (wasOpen && onboardingReturnFocus && typeof onboardingReturnFocus.focus === "function" && document.contains(onboardingReturnFocus)) {
+      try { onboardingReturnFocus.focus(); } catch (e) { /* abaikan */ }
+    }
+    onboardingReturnFocus = null;
+  }
+
+  function maybeShowOnboarding(userData) {
+    if (!userData || !userData.uid || userData._firestoreWarning) return;
+    // Profil dimuat dari Firestore: tampilkan onboarding bila profileCompleted belum true.
+    if (userData.profileCompleted !== true) openOnboardingModal();
+  }
+
+  function applyProfileToSession(saved) {
+    if (!currentUser || !saved) return;
+    currentUser.name = saved.displayName;
+    currentUser.displayName = saved.displayName;
+    currentUser.selectedCharacter = saved.selectedCharacter;
+    currentUser.profileCompleted = true;
+
+    AUTH_STORE.setMabarUsername(saved.displayName);
+    AUTH_STORE.setSelectedCharacter(saved.selectedCharacter);
+    AUTH_STORE.setCachedSession(currentUser);
+
+    syncAccountIdentityUI();
+    MABAR.setUser(currentUser);
+    MABAR.updatePlayerName(saved.displayName);
+
+    var sessNow = getActiveSession();
+    if (sessNow && sessNow.messages.length === 0) renderActiveChat();
+  }
+
+  async function handleOnboardingSubmit(e) {
+    e.preventDefault();
+    if (onboardingBusy || !currentUser || !currentUser.uid) return;
+
+    var name = (onboardingNameInput ? onboardingNameInput.value : "").replace(/\s+/g, " ").trim();
+    if (name.length < 2 || name.length > 24) {
+      showOnboardingError("Nama panggilan harus 2 sampai 24 karakter ya.");
+      if (onboardingNameInput) onboardingNameInput.focus();
+      return;
+    }
+    var charAllowed = getFreeCharacters().some(function (c) { return c.id === onboardingCharId; });
+    if (!charAllowed) {
+      showOnboardingError("Pilih dulu salah satu karakter awalmu.");
+      return;
+    }
+
+    clearOnboardingError();
+    onboardingBusy = true;
+    if (onboardingSubmit) { onboardingSubmit.disabled = true; onboardingSubmit.textContent = "Menyimpan..."; }
+
+    try {
+      var saveProfile = typeof FB.saveInitialProfile === "function" ? FB.saveInitialProfile : FB.completeOnboardingProfile;
+      if (typeof saveProfile !== "function") throw new Error("Layanan penyimpanan profil belum siap. Muat ulang halaman ya.");
+      var saved = await saveProfile(currentUser.uid, {
+        displayName: name,
+        selectedCharacter: onboardingCharId,
+        profileCompleted: true
+      });
+      saved = Object.assign({ displayName: name, selectedCharacter: onboardingCharId }, saved || {});
+      applyProfileToSession(saved);
+      closeOnboardingModal();
+      showToast("Selamat datang, " + saved.displayName + "! Selamat belajar dan bermain.", "success");
+    } catch (err) {
+      showOnboardingError((err && err.message) || "Profil belum bisa disimpan. Coba lagi sebentar ya.");
+      onboardingBusy = false;
+      if (onboardingSubmit) { onboardingSubmit.disabled = false; onboardingSubmit.textContent = "Simpan & Mulai"; }
+    }
+  }
+
+  if (onboardingForm) onboardingForm.addEventListener("submit", handleOnboardingSubmit);
+  if (onboardingModal) {
+    // Modal ini wajib diisi: tidak bisa ditutup lewat klik latar belakang. Tab dikunci di dalam modal.
+    onboardingModal.addEventListener("keydown", function (e) {
+      if (e.key !== "Tab") return;
+      var focusables = Array.prototype.slice.call(
+        onboardingModal.querySelectorAll('input, button:not([disabled]):not([tabindex="-1"])')
+      );
+      if (!focusables.length) return;
+      var first = focusables[0];
+      var last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
+  }
+
+  // === Autentikasi Khusus Google ===
+  function resolveDisplayName(userData) {
+    var cloudName = String(userData.displayName || userData.name || "").replace(/\s+/g, " ").trim();
+    var savedName = AUTH_STORE.getMabarUsername();
+    if (userData.profileCompleted === true && cloudName) return cloudName;
+    return cloudName || savedName || "Pengguna";
+  }
+
+  function adoptCloudCharacter(userData) {
+    if (userData.profileCompleted !== true) return;
+    var cloudChar = typeof userData.selectedCharacter === "string" ? userData.selectedCharacter : "";
+    if (!cloudChar || !getCharacterById(cloudChar)) return;
+    // Pilihan lokal (dari Arena Game) tidak ditimpa; hanya perangkat baru (nilai bawaan) yang mengikuti data cloud.
+    if (AUTH_STORE.getSelectedCharacter() === "pocong" && cloudChar !== "pocong") {
+      AUTH_STORE.setSelectedCharacter(cloudChar);
+    }
+  }
+
   function enterApp(userData, isFromCache) {
-    var savedCustomName = AUTH_STORE.getMabarUsername();
     currentUser = Object.assign({}, userData);
-    if (savedCustomName) currentUser.name = savedCustomName;
-    else if (currentUser.name) AUTH_STORE.setMabarUsername(currentUser.name);
+    currentUser.name = resolveDisplayName(currentUser);
+    AUTH_STORE.setMabarUsername(currentUser.name);
+    adoptCloudCharacter(currentUser);
 
     AUTH_STORE.setCachedSession(currentUser);
     MABAR.setUser(currentUser);
@@ -665,7 +961,9 @@
     appShell.classList.remove("hidden");
 
     var loaded = STORE.getChatSessions(getUserStorageKey());
-    chatSessions = Array.isArray(loaded) ? loaded : [];
+    chatSessions = Array.isArray(loaded)
+      ? loaded.map(function (s) { return Object.assign({}, s, { subject: "indonesia" }); })
+      : [];
     if (chatSessions.length === 0) createNewSession(false);
     else if (!activeSessionId || !chatSessions.some(function (s) { return s.id === activeSessionId; })) {
       activeSessionId = chatSessions[0].id;
@@ -673,46 +971,98 @@
 
     renderHistorySidebar();
     renderActiveChat();
+    if (window.location.hash === "#view-copyright") switchView("copyright");
     syncBlockAndQuotaUI();
     if (!isFromCache) startHeartbeat();
   }
 
-  // Muat sesi tersimpan seketika saat refresh tanpa layar tunggu
+  function showPublicCopyrightView() {
+    loginScreen.classList.add("hidden");
+    appShell.classList.remove("hidden");
+    switchView("copyright");
+  }
+
+  // Gambar opsional (logo kampus, foto tim) disembunyikan bila gagal dimuat.
+  // Tidak memakai atribut onerror karena CSP proyek melarang inline event handler.
+  function hideBrokenImages(root) {
+    Array.prototype.forEach.call((root || document).querySelectorAll("img[data-hide-on-error]"), function (img) {
+      function hide() { img.style.display = "none"; }
+      if (img.complete && img.naturalWidth === 0) hide();
+      else img.addEventListener("error", hide, { once: true });
+    });
+  }
+  hideBrokenImages(document);
+
+  // Tautan admin selalu disembunyikan lebih dulu; baru tampil setelah Firebase memverifikasi akun admin.
+  syncAdminLinks("");
+
   var cachedSession = AUTH_STORE.getCachedSession();
   if (cachedSession && cachedSession.uid) {
     enterApp(cachedSession, true);
+  } else if (window.location.hash === "#view-copyright") {
+    showPublicCopyrightView();
   } else {
     loginScreen.classList.remove("hidden");
   }
 
-  if (FB.isReady()) {
-    FB.onAuthChanged(async function (fbUser) {
-      if (unsubscribeUserDoc) { unsubscribeUserDoc(); unsubscribeUserDoc = null; }
-      if (fbUser) {
-        var userData = await FB.ensureUserDoc(fbUser);
-        enterApp(userData, false);
-        unsubscribeUserDoc = FB.subscribeUserDoc(fbUser.uid, function (freshData) {
-          var savedCustomName = AUTH_STORE.getMabarUsername();
-          if (freshData && Number(freshData.requests) === 0 && Number(currentUser && currentUser.requests || 0) > 0) {
-            AUTH_STORE.setLocalHourlyQuota(fbUser.uid, 0);
-          }
-          currentUser = Object.assign({}, currentUser, freshData);
-          if (savedCustomName) currentUser.name = savedCustomName;
-          AUTH_STORE.setCachedSession(currentUser);
-          syncAccountIdentityUI();
-          MABAR.setUser(currentUser);
-          syncBlockAndQuotaUI();
-        });
+  async function handleAuthStateChange(fbUser) {
+    if (unsubscribeUserDoc) { unsubscribeUserDoc(); unsubscribeUserDoc = null; }
+
+    if (!fbUser) {
+      syncAdminLinks("");
+      closeOnboardingModal();
+      AUTH_STORE.clearCachedSession();
+      currentUser = null;
+      stopHeartbeat();
+      GAME_MGR.stopTimer();
+      if (window.location.hash === "#view-copyright") {
+        showPublicCopyrightView();
       } else {
-        AUTH_STORE.clearCachedSession();
-        currentUser = null;
-        stopHeartbeat();
-        GAME_MGR.stopTimer();
         appShell.classList.add("hidden");
         loginScreen.classList.remove("hidden");
       }
+      return;
+    }
+
+    // Autentikasi Firebase terverifikasi: cocokkan email dengan daftar admin (tanpa memedulikan huruf besar/kecil).
+    syncAdminLinks(fbUser.email);
+
+    var userData = await FB.ensureUserDoc(fbUser);
+    enterApp(userData, false);
+    maybeShowOnboarding(userData);
+
+    unsubscribeUserDoc = FB.subscribeUserDoc(fbUser.uid, function (freshData) {
+      if (!freshData || !currentUser) return;
+      if (Number(freshData.requests) === 0 && Number(currentUser.requests || 0) > 0) {
+        AUTH_STORE.setLocalHourlyQuota(fbUser.uid, 0);
+      }
+      var savedCustomName = AUTH_STORE.getMabarUsername();
+      currentUser = Object.assign({}, currentUser, freshData);
+      if (freshData.profileCompleted === true) {
+        var cloudName = String(freshData.displayName || freshData.name || "").trim();
+        if (cloudName) {
+          currentUser.name = cloudName;
+          AUTH_STORE.setMabarUsername(cloudName);
+        }
+        if (isOnboardingOpen() && !onboardingBusy) closeOnboardingModal();
+      } else if (savedCustomName) {
+        currentUser.name = savedCustomName;
+      }
+      AUTH_STORE.setCachedSession(currentUser);
+      syncAccountIdentityUI();
+      MABAR.setUser(currentUser);
+      syncBlockAndQuotaUI();
     });
-  } else if (!cachedSession) {
+  }
+
+  if (FB.isReady()) {
+    FB.onAuthChanged(function (fbUser) {
+      handleAuthStateChange(fbUser).catch(function (authError) {
+        console.error("Gagal memproses status masuk:", authError);
+        showToast("Terjadi kendala saat memuat akunmu. Coba muat ulang halaman.", "error");
+      });
+    });
+  } else if (!cachedSession && window.location.hash !== "#view-copyright") {
     loginScreen.classList.remove("hidden");
     showLoginError(STR.login.firebaseUnavailable);
   }
@@ -724,8 +1074,8 @@
       return;
     }
     if (!FB.isReady()) {
-    loginScreen.classList.remove("hidden");
-    showLoginError(STR.login.firebaseUnavailable);
+      loginScreen.classList.remove("hidden");
+      showLoginError(STR.login.firebaseUnavailable);
       return;
     }
     btnGoogleLogin.disabled = true;
@@ -735,7 +1085,7 @@
       showToast(STR.login.success, "success");
     } catch (err) {
       if (err.code !== "auth/popup-closed-by-user") {
-        showLoginError("Gagal masuk dengan Google: " + (err.message || err.code));
+        showLoginError("Belum bisa masuk dengan Google: " + (err.message || err.code));
       }
     } finally {
       btnGoogleLogin.disabled = false;
@@ -744,27 +1094,34 @@
 
   document.getElementById("btn-logout").addEventListener("click", async function () {
     GAME_MGR.stopTimer();
-    await MABAR.leaveMabarRoom();
+    try { await MABAR.leaveMabarRoom(); }
+    catch (leaveError) { showToast((leaveError && leaveError.message) || "Selesaikan atau tinggalkan ruang mabar dulu sebelum keluar.", "error"); return; }
     pushPresence(false, "Offline");
     stopHeartbeat();
     if (unsubscribeUserDoc) { unsubscribeUserDoc(); unsubscribeUserDoc = null; }
     AUTH_STORE.clearCachedSession();
-    await FB.logout();
+    try { await FB.logout(); }
+    catch (logoutError) { console.error("Gagal keluar:", logoutError); }
     currentUser = null;
+    syncAdminLinks("");
+    closeOnboardingModal();
     appShell.classList.add("hidden");
     loginScreen.classList.remove("hidden");
-    showToast("Anda telah keluar.", "info");
+    showToast("Kamu sudah keluar. Sampai jumpa lagi!", "info");
   });
 
-  if (chatSubjectSelect) {
-    chatSubjectSelect.addEventListener("change", function () {
-      activeChatSubject = chatSubjectSelect.value || "indonesia";
-      updateQuickGameButton();
-      pushPresence(true);
+  document.querySelectorAll("[data-open-copyright]").forEach(function (link) {
+    link.addEventListener("click", function (event) {
+      event.preventDefault();
+      if (!appShell.classList.contains("hidden")) {
+        switchView("copyright");
+      } else {
+        showPublicCopyrightView();
+      }
     });
-  }
+  });
 
-  document.querySelectorAll(".nav-item").forEach(function (btn) {
+  document.querySelectorAll(".nav-item[data-view]").forEach(function (btn) {
     btn.addEventListener("click", function () { switchView(btn.dataset.view); });
   });
 
@@ -783,7 +1140,7 @@
   chatInput.addEventListener("keydown", function (e) {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      chatForm.requestSubmit();
+      triggerChatSubmit();
     }
   });
 
@@ -799,10 +1156,242 @@
   });
 
   // === Inisialisasi Arena Game & Mabar ===
+  var questionRecoveryActions = null;
+  var recoveryWrap = document.getElementById("question-recovery-box");
+  var retryQuestionsButton = document.getElementById("btn-retry-generate");
+  var fallbackQuestionsButton = document.getElementById("btn-fallback-bank");
+
+  function setQuestionRecovery(actions) {
+    questionRecoveryActions = actions || null;
+    if (recoveryWrap) recoveryWrap.classList.toggle("hidden", !questionRecoveryActions);
+  }
+
+  if (retryQuestionsButton) {
+    retryQuestionsButton.addEventListener("click", async function () {
+      if (!questionRecoveryActions || typeof questionRecoveryActions.retry !== "function") return;
+      retryQuestionsButton.disabled = true;
+      try {
+        var retryResult = await questionRecoveryActions.retry();
+        if (retryResult !== false) setQuestionRecovery(null);
+      } catch (recoveryError) {
+        showToast((recoveryError && recoveryError.message) || "Belum berhasil mencoba lagi. Coba sekali lagi ya.", "error");
+      } finally {
+        retryQuestionsButton.disabled = false;
+      }
+    });
+  }
+
+  if (fallbackQuestionsButton) {
+    fallbackQuestionsButton.addEventListener("click", async function () {
+      if (!questionRecoveryActions || typeof questionRecoveryActions.fallback !== "function") return;
+      fallbackQuestionsButton.disabled = true;
+      try {
+        await questionRecoveryActions.fallback();
+        setQuestionRecovery(null);
+      } catch (recoveryError) {
+        showToast((recoveryError && recoveryError.message) || "Soal cadangan belum bisa dipakai.", "error");
+      } finally {
+        fallbackQuestionsButton.disabled = false;
+      }
+    });
+  }
+
   async function generateQuestionsHandler(params) {
     var token = await FB.getIdToken();
-    return await ENGINE.generateQuestions(params, token);
+    return await ENGINE.generateQuestionsBatched(params, token);
   }
+
+  // === Kerangka Arena Game: carousel, pengaturan dinamis, & info skill ===
+  var setupSelections = { playMode: "solo", difficulty: "sedang", questionsPerStage: 10 };
+  var carousels = [];
+
+  function initCarousel(cfg) {
+    var wrap = document.getElementById(cfg.wrapId);
+    var track = document.getElementById(cfg.trackId);
+    if (!wrap || !track) return null;
+    var prevBtn = cfg.prevId ? document.getElementById(cfg.prevId) : null;
+    var nextBtn = cfg.nextId ? document.getElementById(cfg.nextId) : null;
+    var dotsEl = cfg.dotsId ? document.getElementById(cfg.dotsId) : null;
+    var rafId = 0;
+    var dotCount = -1;
+    var needsCenter = true;
+
+    function items() { return Array.prototype.slice.call(track.children); }
+
+    function activeIndex() {
+      var list = items();
+      var center = track.scrollLeft + track.clientWidth / 2;
+      var best = 0;
+      var bestDist = Infinity;
+      list.forEach(function (el, i) {
+        var dist = Math.abs(el.offsetLeft + el.offsetWidth / 2 - center);
+        if (dist < bestDist) { bestDist = dist; best = i; }
+      });
+      return best;
+    }
+
+    function offsetToCenter(el) {
+      return Math.max(0, el.offsetLeft - (track.clientWidth - el.offsetWidth) / 2);
+    }
+
+    function goTo(index) {
+      var list = items();
+      if (!list.length) return;
+      var target = list[Math.max(0, Math.min(list.length - 1, index))];
+      var left = offsetToCenter(target);
+      try { track.scrollTo({ left: left, behavior: "smooth" }); }
+      catch (e) { track.scrollLeft = left; }
+    }
+
+    function centerSelected() {
+      if (!cfg.selectedSelector || !track.clientWidth) return;
+      var el = track.querySelector(cfg.selectedSelector);
+      if (el) track.scrollLeft = offsetToCenter(el);
+    }
+
+    function renderDots(count, active) {
+      if (!dotsEl) return;
+      if (count !== dotCount) {
+        dotCount = count;
+        dotsEl.textContent = "";
+        for (var i = 0; i < count; i++) {
+          (function (idx) {
+            var dot = document.createElement("button");
+            dot.type = "button";
+            dot.className = "carousel-dot";
+            dot.setAttribute("aria-label", "Pilihan ke-" + (idx + 1));
+            dot.addEventListener("click", function () { goTo(idx); });
+            dotsEl.appendChild(dot);
+          })(i);
+        }
+      }
+      dotsEl.classList.toggle("hidden", count <= 1);
+      Array.prototype.forEach.call(dotsEl.children, function (dot, i) {
+        dot.classList.toggle("active", i === active);
+        if (i === active) dot.setAttribute("aria-current", "true");
+        else dot.removeAttribute("aria-current");
+      });
+    }
+
+    function update() {
+      if (!track.clientWidth) return;
+      if (needsCenter) { centerSelected(); needsCenter = false; }
+      var overflow = track.scrollWidth - track.clientWidth;
+      wrap.classList.toggle("is-static", overflow <= 2);
+      if (prevBtn) prevBtn.disabled = track.scrollLeft <= 2;
+      if (nextBtn) nextBtn.disabled = track.scrollLeft >= overflow - 2;
+      renderDots(items().length, activeIndex());
+    }
+
+    function schedule() {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(function () { rafId = 0; update(); });
+    }
+
+    if (prevBtn) prevBtn.addEventListener("click", function () { goTo(activeIndex() - 1); });
+    if (nextBtn) nextBtn.addEventListener("click", function () { goTo(activeIndex() + 1); });
+    track.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    if (typeof window.ResizeObserver === "function") new window.ResizeObserver(schedule).observe(track);
+    if (typeof window.MutationObserver === "function") {
+      new window.MutationObserver(function () { needsCenter = true; schedule(); }).observe(track, { childList: true });
+    }
+
+    var api = { refresh: function () { needsCenter = true; schedule(); } };
+    carousels.push(api);
+    schedule();
+    return api;
+  }
+
+  function refreshCarousels() {
+    carousels.forEach(function (c) { c.refresh(); });
+  }
+
+  function initArenaCarousels() {
+    initCarousel({
+      wrapId: "game-carousel-wrap", trackId: "game-cards-grid",
+      prevId: "btn-game-prev", nextId: "btn-game-next", dotsId: "game-carousel-dots",
+      selectedSelector: ".game-pick-card.active"
+    });
+    initCarousel({
+      wrapId: "character-carousel-wrap", trackId: "character-selector-grid",
+      prevId: "btn-char-prev", nextId: "btn-char-next", dotsId: "char-carousel-dots",
+      selectedSelector: ".char-tile.active"
+    });
+  }
+
+  // Kartu pilihan (tingkat kesulitan, soal per level). Nilai terpilih dibaca lewat window.LenteraSetupSelections.
+  function initOptionCards() {
+    var cards = document.querySelectorAll(".option-card[data-setting]");
+    Array.prototype.forEach.call(cards, function (btn) {
+      btn.tabIndex = btn.getAttribute("aria-checked") === "true" ? 0 : -1;
+
+      function choose(target, moveFocus) {
+        var group = target.parentElement;
+        if (!group) return;
+        Array.prototype.forEach.call(group.querySelectorAll(".option-card"), function (other) {
+          var on = other === target;
+          other.setAttribute("aria-checked", on ? "true" : "false");
+          other.tabIndex = on ? 0 : -1;
+        });
+        var key = target.getAttribute("data-setting");
+        var raw = target.getAttribute("data-value");
+        setupSelections[key] = key === "questionsPerStage" ? Number(raw) : raw;
+        if (moveFocus) target.focus();
+        document.dispatchEvent(new CustomEvent("lentera:setup-change", { detail: Object.assign({}, setupSelections) }));
+      }
+
+      btn.addEventListener("click", function () { choose(btn, false); });
+      btn.addEventListener("keydown", function (e) {
+        var step = 0;
+        if (e.key === "ArrowRight" || e.key === "ArrowDown") step = 1;
+        else if (e.key === "ArrowLeft" || e.key === "ArrowUp") step = -1;
+        if (!step) return;
+        e.preventDefault();
+        var siblings = Array.prototype.slice.call(btn.parentElement.querySelectorAll(".option-card"));
+        var next = siblings[(siblings.indexOf(btn) + step + siblings.length) % siblings.length];
+        if (next) choose(next, true);
+      });
+    });
+  }
+
+  // Mode bermain (Solo / Bareng Teman): tombol saklar menggantikan dropdown lama.
+  function initPlayModeSwitch() {
+    var buttons = document.querySelectorAll("[data-play-mode]");
+    var playerGroup = document.getElementById("player-count-group");
+    var hostGroup = document.getElementById("host-mode-group");
+
+    function applyMode(mode) {
+      setupSelections.playMode = mode === "mabar" ? "mabar" : "solo";
+      var friends = setupSelections.playMode === "mabar";
+      Array.prototype.forEach.call(buttons, function (b) {
+        var on = b.getAttribute("data-play-mode") === setupSelections.playMode;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+      if (playerGroup) playerGroup.classList.toggle("hidden", !friends);
+      if (hostGroup) hostGroup.classList.toggle("hidden", !friends);
+      document.dispatchEvent(new CustomEvent("lentera:setup-change", { detail: Object.assign({}, setupSelections) }));
+    }
+
+    Array.prototype.forEach.call(buttons, function (b) {
+      b.addEventListener("click", function () { applyMode(b.getAttribute("data-play-mode")); });
+    });
+    applyMode(setupSelections.playMode);
+  }
+
+  window.LenteraSetupSelections = {
+    get: function () { return Object.assign({}, setupSelections); }
+  };
+
+  var skillCooldownEl = document.getElementById("hero-skill-cooldown");
+  if (skillCooldownEl && CFG.SKILL_COOLDOWN_SEC) {
+    skillCooldownEl.textContent = "Jeda pemakaian " + CFG.SKILL_COOLDOWN_SEC + " detik";
+  }
+
+  initOptionCards();
+  initPlayModeSwitch();
+  initArenaCarousels();
 
   GAME_MGR.init({
     onScoreSaved: async function (bestScore) {
@@ -815,7 +1404,11 @@
     onCoinsEarned: function (coins) { MABAR.addCoins(coins); },
     onBackToChat: function () { switchView("chat"); },
     onGenerateQuestions: generateQuestionsHandler,
-    onScoreProgress: function (patch, force) { MABAR.pushPlayerUpdate(patch, force); },
+    onQuestionRecovery: setQuestionRecovery,
+    onScoreProgress: function (patch, force) {
+      if (!MABAR.isInRoom()) return Promise.resolve({ skipped: true });
+      return MABAR.pushPlayerUpdate(patch, force);
+    },
     onGameFinished: function () { MABAR.showResultLeaderboard(); },
     onNotify: showToast
   });
@@ -829,15 +1422,23 @@
       switchView("quiz");
       GAME_MGR.openModeratorStage(room);
     },
+    onShowRoomResults: function (room) {
+      switchView("quiz");
+      GAME_MGR.showRemoteResultPanel(room);
+      MABAR.showResultLeaderboard();
+    },
     onKicked: function () {
       GAME_MGR.showSetupScreen();
       showToast(STR.moderator.kickedNotice, "error");
     },
-    onPenaltyReceived: function (pts) {
-      GAME_MGR.applyModeratorPenalty(pts);
-    },
     onGenerateQuestions: generateQuestionsHandler,
-    getGameSetupParams: function () { return GAME_MGR.getSetupParams(); },
+    onQuestionRecovery: setQuestionRecovery,
+    getGameSetupParams: function () {
+      var params = GAME_MGR.getSetupParams() || {};
+      params.difficulty = setupSelections.difficulty;
+      params.questionsPerStage = setupSelections.questionsPerStage;
+      return params;
+    },
     onNotify: showToast
   });
 })();

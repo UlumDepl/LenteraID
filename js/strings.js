@@ -2,14 +2,8 @@
  * Pusat Teks Antarmuka Lentera ID
  */
 window.LENTERA_STRINGS = {
-  appName: "Lentera ID",
-  tagline: "Ruang belajar kuliah dan Arena Game",
-
   login: {
     title: "Masuk ke Lentera ID",
-    subtitle: "Gunakan akun Google untuk berdiskusi materi kuliah, mengumpulkan koin karakter, dan bermain di Arena Game.",
-    googleBtn: "Masuk dengan Google",
-    rememberLabel: "Tetap masuk di perangkat ini",
     fileProtocolError: "Masuk dengan Google memerlukan alamat web HTTP atau HTTPS.",
     firebaseUnavailable: "Konfigurasi Firebase belum tersedia atau koneksi terputus.",
     success: "Berhasil masuk."
@@ -17,27 +11,24 @@ window.LENTERA_STRINGS = {
 
   nav: {
     chat: "Obrolan Belajar",
-    game: "Arena Game",
-    copyright: "Hak Cipta & Tim",
+    game: "Arena Games",
     newChat: "Obrolan Baru",
     logout: "Keluar"
   },
 
   views: {
-    chatTitle: "Lentera",
-    chatSubtitle: "Asisten belajar Bahasa Indonesia dan mata kuliah lintas ilmu.",
-    gameTitle: "Arena Game",
-    gameSubtitle: "Pilih materi, pilih permainan, lalu mulai Solo atau bersama teman.",
-    copyrightTitle: "Hak Cipta & Tim",
+    chatTitle: "Lentera Ai",
+    chatSubtitle: "Asisten belajar Bahasa Indonesia.",
+    gameTitle: "Arena Games",
+    gameSubtitle: "Pilih permainan, atur mode, lalu mulai Solo atau bersama teman.",
+    copyrightTitle: "Tentang",
     copyrightSubtitle: "Universitas Muhadi Setiabudi Brebes"
   },
 
   chat: {
-    welcomeTitle: "Mulai Diskusi Materi",
-    welcomeDesc: "Pilih mata kuliah di atas, tulis pertanyaanmu, lalu uji pemahaman langsung di Arena Game.",
-    placeholder: "Tulis pertanyaan materi...",
-    sendBtn: "Kirim",
-    playFromChatBtn: "Latihan dari materi ini",
+    welcomeTitle: "Mulai Diskusi Bahasa Indonesia",
+    welcomeDesc: "Tulis pertanyaanmu tentang ejaan, kata baku, tanda baca, atau kalimat efektif.",
+    placeholder: "Tulis pertanyaan Bahasa Indonesia...",
     emptyHistory: "Belum ada riwayat obrolan.",
     quotaReached: "Batas kuota pesan per jam telah tercapai. Silakan coba lagi pada jam berikutnya.",
     blockedFallback: "Akun Anda sedang dibatasi oleh administrator.",

@@ -1,5 +1,5 @@
 /**
- * Modul Ruang Mabar, Moderator Anti-Curang, Rolling Tim Otomatis, & Koleksi 9 Karakter \u2014 Lentera ID
+ * Modul Ruang Mabar, Pemilihan Tim Mandiri, Moderator, & Koleksi Karakter \u2014 Lentera ID
  */
 window.LenteraMabar = (function () {
   var CFG = window.LENTERA_CONFIG;
@@ -15,15 +15,18 @@ window.LenteraMabar = (function () {
   var isHost = false;
   var unsubRoom = null;
   var hasLaunchedGame = false;
-  var lastWarnSeen = "";
-  var lastPenaltySeen = 0;
+  var roomStartBusy = false;
+  var cleanupScheduled = false;
+  var cleanupTimer = null;
+  var cleanupAttempts = 0;
+  var finishTransitionBusy = false;
 
   var callbacks = {
     onStartSharedGame: null,
     onOpenModeratorView: null,
+    onShowRoomResults: null,
     onGenerateQuestions: null,
     onKicked: null,
-    onPenaltyReceived: null,
     onNotify: null,
     getGameSetupParams: null
   };
@@ -34,6 +37,7 @@ window.LenteraMabar = (function () {
   var elLobbyPlayersList, elHostStartBtn, elLeaveRoomBtn, elCopyCodeBtn, elLobbyStatusText;
   var elLiveLeaderboardPanel, elLiveLeaderboardList, elResultLeaderboardWrap, elResultLeaderboardList;
   var elModTableBody, elModLiveTbody;
+  var elPreparing;
 
   function getLimitMax() { return (CFG && CFG.MAX_PLAYERS_LIMIT) || 50; }
 
@@ -63,7 +67,9 @@ window.LenteraMabar = (function () {
     if (!clean) return;
     AUTH_STORE.setMabarUsername(clean);
     if (currentUser) currentUser.name = clean;
-    if (activeRoomCode && currentUser) pushPlayerUpdate({ name: clean }, true);
+    if (activeRoomCode && currentUser) pushPlayerUpdate({ name: clean }, true).catch(function (writeError) {
+      if (callbacks.onNotify) callbacks.onNotify("Gagal menyimpan nama pemain: " + writeError.message, "error");
+    });
   }
 
   function generateRoomCode() {
@@ -207,41 +213,35 @@ window.LenteraMabar = (function () {
         }
         AUTH_STORE.setSelectedCharacter(ch.id);
         renderCharacterGrid();
-        if (activeRoomCode && currentUser) pushPlayerUpdate({ characterId: ch.id }, true);
+        if (activeRoomCode && currentUser) pushPlayerUpdate({ characterId: ch.id }, true).catch(function (writeError) {
+          if (callbacks.onNotify) callbacks.onNotify("Gagal menyimpan karakter pemain: " + writeError.message, "error");
+        });
       });
 
       elCharGrid.appendChild(tile);
     });
   }
 
-  function buildAutoTeams(playersList) {
-    var eligible = (playersList || []).filter(function (p) { return !p.kicked; });
-    var rng = window.LenteraContent ? window.LenteraContent.createRng(String(Date.now())) : Math.random;
-    var shuffled = window.LenteraContent ? window.LenteraContent.shuffle(eligible, rng) : eligible.slice();
-    var total = shuffled.length;
-
-    if (total <= 1) {
-      return shuffled.map(function (p) { return { uid: p.uid, teamId: "tim-1", teamName: "Tim 1" }; });
-    }
-    var teamSize = total <= 4 ? total : (total <= 8 ? 2 : (total <= 12 ? 3 : 4));
-    var teamCount = Math.max(1, Math.ceil(total / teamSize));
-    var assignments = [];
-    for (var i = 0; i < total; i++) {
-      var tIdx = i % teamCount;
-      assignments.push({ uid: shuffled[i].uid, teamId: "tim-" + (tIdx + 1), teamName: "Tim " + (tIdx + 1) });
-    }
-    return assignments;
+  function getFinishedTimestamp(player) {
+    var value = player && player.finishedAt;
+    if (value && typeof value.toMillis === "function") return value.toMillis();
+    if (value && typeof value.toDate === "function") return value.toDate().getTime();
+    var numeric = Number(value);
+    return Number.isFinite(numeric) && numeric > 0 ? numeric : Number.POSITIVE_INFINITY;
   }
 
   function sortPlayers(list) {
-    return (list || []).filter(function (p) { return !p.kicked; }).slice().sort(function (a, b) {
-      var sDiff = (Number(b.score) || 0) - (Number(a.score) || 0);
-      if (sDiff !== 0) return sDiff;
-      return (Number(b.stage) || 1) - (Number(a.stage) || 1);
+    return (list || []).filter(function (player) { return !player.kicked; }).slice().sort(function (a, b) {
+      var scoreDiff = (Number(b.score) || 0) - (Number(a.score) || 0);
+      if (scoreDiff) return scoreDiff;
+      var timeA = getFinishedTimestamp(a);
+      var timeB = getFinishedTimestamp(b);
+      if (timeA !== timeB) return timeA - timeB;
+      return String(a.uid || "").localeCompare(String(b.uid || ""));
     });
   }
 
-  function renderLeaderboardInto(container, playersList, limit) {
+  function renderLeaderboardInto(container, playersList, limit, rankOffset) {
     if (!container) return;
     var sorted = sortPlayers(playersList);
     if (limit) sorted = sorted.slice(0, limit);
@@ -263,7 +263,7 @@ window.LenteraMabar = (function () {
 
       var rank = document.createElement("span");
       rank.className = "lb-rank";
-      rank.textContent = String(idx + 1);
+      rank.textContent = String((Number(rankOffset) || 0) + idx + 1);
 
       var dot;
       if (ch.avatar) {
@@ -284,6 +284,8 @@ window.LenteraMabar = (function () {
       nameEl.className = "lb-name";
       var suffix = " \u2022 " + ch.name;
       if (p.teamName) suffix += " [" + p.teamName + "]";
+      if (activeRoomData && p.uid === activeRoomData.hostUid) suffix += " \u2022 Host";
+      suffix += p.finished ? " \u2022 Selesai" : (activeRoomData && activeRoomData.status === "playing" ? " \u2022 Bermain" : (activeRoomData && activeRoomData.status === "preparing" ? " \u2022 Persiapan" : " \u2022 Menunggu"));
       nameEl.textContent = (p.name || "Pemain") + (isMe ? " \u2022 Kamu" : "") + suffix;
 
       var scoreEl = document.createElement("strong");
@@ -298,101 +300,38 @@ window.LenteraMabar = (function () {
     });
   }
 
-  function renderModeratorTableInto(tbodyEl) {
-    if (!tbodyEl || !isHost) return;
-    tbodyEl.textContent = "";
-    var active = activePlayers.filter(function (p) { return !p.kicked; });
-
+  function renderModeratorTableInto(container) {
+    if (!container || !isHost) return;
+    container.textContent = "";
+    var active = sortPlayers(activePlayers);
     if (!active.length) {
-      var trE = document.createElement("tr");
-      var tdE = document.createElement("td");
-      tdE.colSpan = 5;
-      tdE.style.textAlign = "center";
-      tdE.style.color = "var(--text-secondary)";
-      tdE.textContent = "Menunggu peserta masuk ruang...";
-      trE.appendChild(tdE);
-      tbodyEl.appendChild(trE);
+      var empty = document.createElement("p");
+      empty.className = "step-note";
+      empty.textContent = "Menunggu peserta masuk ruang...";
+      container.appendChild(empty);
       return;
     }
-
-    active.forEach(function (p) {
-      var st = ANTICHEAT.classify(p.cheatCount, p.awaySeconds);
-      var ch = getCharById(p.characterId);
-      var tr = document.createElement("tr");
-
-      var tdName = document.createElement("td");
-      var nm = document.createElement("strong");
-      nm.textContent = p.name || "Pemain";
-      tdName.appendChild(nm);
+    active.forEach(function (player) {
+      var status = ANTICHEAT.classify(player.cheatCount, player.awaySeconds);
+      var character = getCharById(player.characterId);
+      var card = document.createElement("article");
+      card.className = "moderator-player-card";
+      var main = document.createElement("div");
+      main.className = "moderator-player-main";
+      var name = document.createElement("strong");
+      name.textContent = player.name || "Pemain";
       var meta = document.createElement("div");
-      meta.className = "presence-meta";
-      meta.textContent = ch.name + (p.teamName ? (" \u2022 " + p.teamName) : "");
-      tdName.appendChild(meta);
-
-      var tdStage = document.createElement("td");
-      tdStage.textContent = "Stage " + (p.stage || 1) + " \u2022 " + (p.score || 0) + " poin";
-
-      var tdCheat = document.createElement("td");
-      tdCheat.textContent = (p.cheatCount || 0) + "x \u2022 " + (p.awaySeconds || 0) + " dtk";
-
-      var tdStatus = document.createElement("td");
+      meta.className = "moderator-player-meta";
+      var playerState = player.finished ? "Selesai" : (activeRoomData && activeRoomData.status === "playing" ? "Bermain" : (activeRoomData && activeRoomData.status === "preparing" ? "Persiapan" : "Menunggu"));
+      meta.textContent = character.name + (player.teamName ? " · " + player.teamName : "") + (activeRoomData && player.uid === activeRoomData.hostUid ? " · Host" : "") + " · Stage " + (player.stage || 1) + " · " + (Number(player.score) || 0) + " poin · " + playerState;
+      main.appendChild(name);
+      main.appendChild(meta);
       var badge = document.createElement("span");
-      badge.className = "badge " + (st.level === "suspect" ? "badge-blocked" : (st.level === "watch" ? "badge-anomaly" : "badge-ok"));
-      badge.textContent = st.label;
-      tdStatus.appendChild(badge);
-
-      var tdAct = document.createElement("td");
-      var grp = document.createElement("div");
-      grp.className = "action-group";
-
-      var isSelf = currentUser && p.uid === currentUser.uid;
-      if (!isSelf) {
-        var bWarn = document.createElement("button");
-        bWarn.type = "button";
-        bWarn.className = "btn btn-outline btn-sm";
-        bWarn.textContent = "Peringatkan";
-        bWarn.addEventListener("click", function () {
-          FB.updatePlayerDoc(activeRoomCode, p.uid, {
-            warnMessage: "Harap tetap fokus di halaman permainan. [" + new Date().toLocaleTimeString("id-ID") + "]"
-          }, true);
-          if (callbacks.onNotify) callbacks.onNotify("Peringatan dikirim ke " + p.name + ".", "info");
-        });
-
-        var bPen = document.createElement("button");
-        bPen.type = "button";
-        bPen.className = "btn btn-secondary btn-sm";
-        bPen.textContent = "-100 Poin";
-        bPen.addEventListener("click", function () {
-          var nextPen = (Number(p.penaltyPoints) || 0) + 100;
-          var nextScore = Math.max(0, (Number(p.score) || 0) - 100);
-          FB.updatePlayerDoc(activeRoomCode, p.uid, { penaltyPoints: nextPen, score: nextScore }, true);
-          if (callbacks.onNotify) callbacks.onNotify("Poin " + p.name + " dikurangi 100.", "info");
-        });
-
-        var bKick = document.createElement("button");
-        bKick.type = "button";
-        bKick.className = "btn btn-danger-outline btn-sm";
-        bKick.textContent = "Keluarkan";
-        bKick.addEventListener("click", function () {
-          FB.kickRoomPlayer(activeRoomCode, p.uid);
-          if (callbacks.onNotify) callbacks.onNotify(p.name + " dikeluarkan dari ruang.", "info");
-        });
-
-
-        grp.appendChild(bWarn);
-        grp.appendChild(bPen);
-        grp.appendChild(bKick);
-      } else {
-        grp.textContent = "Host";
-      }
-      tdAct.appendChild(grp);
-
-      tr.appendChild(tdName);
-      tr.appendChild(tdStage);
-      tr.appendChild(tdCheat);
-      tr.appendChild(tdStatus);
-      tr.appendChild(tdAct);
-      tbodyEl.appendChild(tr);
+      badge.className = "badge moderator-player-status " + (status.level === "suspect" ? "badge-blocked" : (status.level === "watch" ? "badge-anomaly" : "badge-ok"));
+      badge.textContent = status.label + " · " + (Number(player.cheatCount) || 0) + " pelanggaran · " + (Number(player.awaySeconds) || 0) + " dtk";
+      card.appendChild(main);
+      card.appendChild(badge);
+      container.appendChild(card);
     });
   }
 
@@ -444,82 +383,121 @@ window.LenteraMabar = (function () {
       renderLeaderboardInto(elLiveLeaderboardList, curActive, 15);
     }
     if (elResultLeaderboardWrap && !elResultLeaderboardWrap.classList.contains("hidden")) {
-      renderLeaderboardInto(elResultLeaderboardList, curActive, roomMax);
+      showResultLeaderboard();
     }
   }
   
+  function scheduleFinishedRoomCleanup(delayMs) {
+    if (cleanupTimer) clearTimeout(cleanupTimer);
+    cleanupTimer = setTimeout(async function () {
+      try {
+        await FB.cleanupFinishedRoom(activeRoomCode);
+      } catch (cleanupError) {
+        cleanupAttempts += 1;
+        if (cleanupAttempts <= 1 && activeRoomCode && activeRoomData && activeRoomData.status === "finished") {
+          if (callbacks.onNotify) callbacks.onNotify("Pembersihan ruang gagal sementara. Sistem akan mencoba sekali lagi: " + (cleanupError.message || "kesalahan Firebase"), "error");
+          scheduleFinishedRoomCleanup(5000);
+          return;
+        }
+        cleanupScheduled = false;
+        if (callbacks.onNotify) callbacks.onNotify("Pembersihan ruang gagal setelah percobaan ulang: " + (cleanupError.message || "kesalahan Firebase"), "error");
+      }
+    }, delayMs);
+  }
+
   function handleRoomUpdate(room) {
     if (!room) {
       resetRoomState();
       if (callbacks.onNotify) callbacks.onNotify("Ruang Arena Game telah ditutup.", "info");
       return;
     }
-    
-    var wasWaiting = (activeRoomData && activeRoomData.status === "waiting");
+    if (room.subject !== "indonesia") {
+      if (callbacks.onNotify) callbacks.onNotify("Room ini tidak menggunakan subject Bahasa Indonesia yang didukung.", "error");
+      return;
+    }
+    var wasWaiting = activeRoomData && activeRoomData.status === "waiting";
     activeRoomData = room;
     isHost = Boolean(currentUser && room.hostUid === currentUser.uid);
+    if (elPreparing) elPreparing.classList.toggle("hidden", room.status !== "preparing");
     renderLobbyUI();
 
-    // PERBAIKAN FASE 2: Pastikan transisi mulus dan serentak untuk SEMUA pemain
-    if (room.status === "playing") {
-      if (!hasLaunchedGame) {
-        hasLaunchedGame = true; // Kunci agar tidak terpanggil ganda
-
-        if (isHost && room.hostMode === "moderator") {
-          if (typeof callbacks.onOpenModeratorView === "function") callbacks.onOpenModeratorView(room);
-          return;
-        }
-
-        var myDoc = activePlayers.find(function (p) { return currentUser && p.uid === currentUser.uid; }) || {};
-        if (typeof callbacks.onStartSharedGame === "function") {
-          callbacks.onStartSharedGame({
-            gameType: room.gameType || "lentera-quiz",
-            subject: room.subject || "indonesia",
-            difficulty: room.difficulty || "sedang",
-            stageCount: Number(room.stageCount) || 3,
-            questionsPerStage: Number(room.questionsPerStage) || 10,
-            seed: room.seed || room.code,
-            aiItems: room.missionData || [],
-            character: getCurrentCharacter(),
-            playerName: getPlayerUsername(),
-            roomCode: activeRoomCode,
-            isMabar: true,
-            teamId: myDoc.teamId || "tim-1",
-            teamName: myDoc.teamName || "Tim 1"
-          });
-        }
+    if (room.status === "playing" && !hasLaunchedGame) {
+      var expected = Number(room.stageCount || 0) * Number(room.questionsPerStage || 0);
+      var prepared = Array.isArray(room.missionData) ? room.missionData : [];
+      var valid = expected > 0 && prepared.length === expected && prepared.every(function (item) { return window.LenteraContent.validateItem(item); });
+      if (!valid) {
+        if (callbacks.onNotify) callbacks.onNotify("Data soal ruang belum lengkap atau tidak valid. Permainan tidak dibuka.", "error");
+        return;
+      }
+      hasLaunchedGame = true;
+      if (isHost && room.hostMode === "moderator") {
+        if (typeof callbacks.onOpenModeratorView === "function") callbacks.onOpenModeratorView(room);
+        return;
+      }
+      var myDoc = activePlayers.find(function (player) { return currentUser && player.uid === currentUser.uid; });
+      if (!myDoc) {
+        hasLaunchedGame = false;
+        return;
+      }
+      if (typeof callbacks.onStartSharedGame === "function") {
+        callbacks.onStartSharedGame({
+          gameType: room.gameType || "lentera-quiz",
+          subject: "indonesia",
+          difficulty: room.difficulty || "sedang",
+          stageCount: Number(room.stageCount) || 3,
+          questionsPerStage: Number(room.questionsPerStage) || 10,
+          seed: room.seed || room.code,
+          aiItems: prepared,
+          character: getCurrentCharacter(),
+          playerName: getPlayerUsername(),
+          roomCode: activeRoomCode,
+          isMabar: true,
+          teamId: myDoc.teamId || "solo",
+          teamName: myDoc.teamName || "Individu"
+        });
       }
     } else if (room.status === "waiting" && !wasWaiting) {
-       // Reset flag jika room dikembalikan ke state waiting (misal di-restart)
-       hasLaunchedGame = false;
+      hasLaunchedGame = false;
+    } else if (room.status === "finished") {
+      finishTransitionBusy = false;
+      if (elPreparing) elPreparing.classList.add("hidden");
+      showResultLeaderboard();
+      if (callbacks.onShowRoomResults) callbacks.onShowRoomResults(room);
+      if (isHost && !cleanupScheduled) {
+        cleanupScheduled = true;
+        cleanupAttempts = 0;
+        scheduleFinishedRoomCleanup(12000);
+      }
     }
   }
 
-
   function handlePlayersUpdate(list) {
     activePlayers = list || [];
-
     if (currentUser) {
-      var meDoc = activePlayers.find(function (p) { return p.uid === currentUser.uid; });
-      if (meDoc) {
-        if (meDoc.kicked) {
-          resetRoomState();
-          if (callbacks.onKicked) callbacks.onKicked();
-          return;
-        }
-        if (meDoc.warnMessage && meDoc.warnMessage !== lastWarnSeen) {
-          lastWarnSeen = meDoc.warnMessage;
-          if (callbacks.onNotify) callbacks.onNotify("Peringatan Moderator: " + meDoc.warnMessage, "error");
-        }
-        if (Number(meDoc.penaltyPoints || 0) > lastPenaltySeen) {
-          var diff = Number(meDoc.penaltyPoints) - lastPenaltySeen;
-          lastPenaltySeen = Number(meDoc.penaltyPoints);
-          if (callbacks.onPenaltyReceived) callbacks.onPenaltyReceived(diff);
-        }
+      var me = activePlayers.find(function (player) { return player.uid === currentUser.uid; });
+      if (me && me.kicked) {
+        resetRoomState();
+        if (callbacks.onKicked) callbacks.onKicked();
+        return;
       }
     }
-
     renderLobbyUI();
+    if (activeRoomData && activeRoomData.status === "playing" && !hasLaunchedGame) {
+      handleRoomUpdate(activeRoomData);
+      return;
+    }
+    if (isHost && activeRoomData && activeRoomData.status === "playing" && !finishTransitionBusy) {
+      var participants = activePlayers.filter(function (player) { return !player.kicked; });
+      if (participants.length > 0 && participants.every(function (player) { return player.finished === true; })) {
+        finishTransitionBusy = true;
+        FB.updateRoomState(activeRoomCode, { status: "finished", finishedAt: Date.now() }).then(function () {
+          if (activeRoomData) activeRoomData.status = "finished";
+        }).catch(function (finishError) {
+          finishTransitionBusy = false;
+          if (callbacks.onNotify) callbacks.onNotify("Gagal menyelesaikan room: " + (finishError.message || "kesalahan Firebase"), "error");
+        });
+      }
+    }
   }
 
   async function createMabarRoom(setupOverride) {
@@ -527,52 +505,50 @@ window.LenteraMabar = (function () {
       if (callbacks.onNotify) callbacks.onNotify("Masuk dengan Google diperlukan untuk membuat ruang.", "error");
       return false;
     }
-    var username = getPlayerUsername();
     var setup = setupOverride || (typeof callbacks.getGameSetupParams === "function" ? callbacks.getGameSetupParams() : {});
+    var gameType = "lentera-quiz";
+    var teamMode = setup.teamMode === "duo" ? "duo" : (setup.teamMode === "squad" ? "squad" : "");
+    var teamSize = teamMode === "duo" ? 2 : (teamMode === "squad" ? 4 : 0);
+    var teamCount = 0;
     var maxPlayers = Math.max(2, Math.min(getLimitMax(), Math.floor(Number(setup.maxPlayers) || 2)));
-    var stageCount = Math.max(3, Math.min(10, Math.floor(Number(setup.stageCount) || 3)));
-
-    var hostPlayer = {
-      uid: currentUser.uid,
-      name: username,
-      characterId: getCurrentCharacter().id
-    };
-
+    var username = getPlayerUsername();
+    var hostPlayer = { uid: currentUser.uid, name: username, characterId: getCurrentCharacter().id };
     cleanupSubscription();
     hasLaunchedGame = false;
-    lastWarnSeen = "";
-    lastPenaltySeen = 0;
-
+    cleanupScheduled = false;
     for (var attempt = 0; attempt < 5; attempt++) {
       var candidate = generateRoomCode();
       var roomData = {
-        code: candidate,
-        hostUid: currentUser.uid,
-        hostName: username,
         hostMode: setup.hostMode || "play",
-        gameType: setup.gameType || "lentera-quiz",
-        subject: setup.subject || "indonesia",
+        gameType: gameType,
+        subject: "indonesia",
         difficulty: setup.difficulty || "sedang",
-        stageCount: stageCount,
-        questionsPerStage: Number(setup.questionsPerStage) || 10,
+        stageCount: Math.max(3, Math.min(10, Math.floor(Number(setup.stageCount) || 3))),
+        questionsPerStage: Math.max(1, Math.min(10, Math.floor(Number(setup.questionsPerStage) || 10))),
         status: "waiting",
         maxPlayers: maxPlayers,
         seed: "",
-        missionData: null
+        missionData: null,
+        teamMode: teamMode,
+        teamCount: teamCount,
+        teamSize: teamSize
       };
-
       try {
         await FB.createRoom(candidate, roomData, hostPlayer);
         activeRoomCode = candidate;
         isHost = true;
-        activeRoomData = roomData;
-        unsubRoom = FB.subscribeRoom(candidate, handleRoomUpdate, handlePlayersUpdate);
+        activeRoomData = Object.assign({}, roomData, { code: candidate, hostUid: currentUser.uid });
+        unsubRoom = FB.subscribeRoom(candidate, handleRoomUpdate, handlePlayersUpdate, function (error) {
+          if (callbacks.onNotify) callbacks.onNotify("Sinkronisasi ruang gagal: " + error.message, "error");
+        });
         renderLobbyUI();
         if (callbacks.onNotify) callbacks.onNotify("Ruang Arena Game " + candidate + " dibuat.", "success");
         return true;
-      } catch (e) {
-        if (e && e.code === "room-exists") continue;
-        var em = String((e && e.message) || ""); if (/permission/i.test(em)) em = "Izin Firestore belum aktif di proyek lentera-id. Salin isi berkas firestore.rules ke Firebase Console -> Firestore -> Rules lalu Publish."; if (callbacks.onNotify) callbacks.onNotify(em || "Gagal membuat ruang.", "error");
+      } catch (error) {
+        if (error && error.code === "room-exists") continue;
+        var message = String((error && error.message) || "Gagal membuat ruang.");
+        if (/permission/i.test(message)) message = "Firestore menolak pembuatan room. Periksa kecocokan dokumen awal dengan Security Rules yang aktif.";
+        if (callbacks.onNotify) callbacks.onNotify(message, "error");
         return false;
       }
     }
@@ -594,8 +570,6 @@ window.LenteraMabar = (function () {
     cleanupSubscription();
     isHost = false;
     hasLaunchedGame = false;
-    lastWarnSeen = "";
-    lastPenaltySeen = 0;
 
     try {
       var cloudRoom = await FB.joinRoom(code, {
@@ -633,72 +607,96 @@ window.LenteraMabar = (function () {
   }
 
   async function hostStartMabar() {
-    if (!isHost || !activeRoomCode) return;
-    var activeList = activePlayers.filter(function (p) { return !p.kicked; });
-    if (!activeList.length) {
-      if (callbacks.onNotify) callbacks.onNotify("Minimal harus ada 1 peserta di dalam ruang.", "info");
+    if (!isHost || !activeRoomCode || roomStartBusy) return;
+    var room = activeRoomData || {};
+    if (room.status !== "waiting" && room.status !== "preparing") {
+      if (callbacks.onNotify) callbacks.onNotify("Room tidak berada pada status yang dapat dimulai.", "error");
       return;
     }
-
-    elHostStartBtn.disabled = true;
-    elHostStartBtn.textContent = "Menyiapkan permainan...";
-
+    var activeList = activePlayers.filter(function (player) { return !player.kicked; });
+    if (!activeList.length) {
+      if (callbacks.onNotify) callbacks.onNotify("Minimal harus ada satu peserta di dalam ruang.", "info");
+      return;
+    }
+    var setup = typeof callbacks.getGameSetupParams === "function" ? callbacks.getGameSetupParams() : {};
+    var stageCount = Math.max(3, Math.min(10, Number(room.stageCount || setup.stageCount) || 3));
+    var questionsPerStage = Math.max(1, Math.min(10, Number(room.questionsPerStage || setup.questionsPerStage) || 10));
+    var totalQuestions = stageCount * questionsPerStage;
+    roomStartBusy = true;
+    if (elHostStartBtn) { elHostStartBtn.disabled = true; elHostStartBtn.textContent = "Menyiapkan permainan..."; }
+    if (elPreparing) { elPreparing.classList.remove("hidden"); elPreparing.textContent = "AI sedang menyiapkan soal..."; }
     try {
-      var setup = typeof callbacks.getGameSetupParams === "function" ? callbacks.getGameSetupParams() : {};
-      var gameType = setup.gameType || (activeRoomData && activeRoomData.gameType) || "lentera-quiz";
-      var sharedSeed = activeRoomCode + "-" + Date.now();
-      var aiItems = [];
-
-      if (typeof callbacks.onGenerateQuestions === "function") {
-        var genRes = await callbacks.onGenerateQuestions({
-          subject: setup.subject || (activeRoomData && activeRoomData.subject) || "indonesia",
-          fallbackSubject: setup.fallbackSubject || "indonesia",
-          difficulty: setup.difficulty || (activeRoomData && activeRoomData.difficulty) || "sedang",
-          count: 8,
-          chatContext: setup.chatContext || ""
-        });
-        aiItems = (genRes && genRes.items) || [];
+      if (activeRoomData.status === "waiting") {
+        await FB.updateRoomState(activeRoomCode, { status: "preparing" });
+        activeRoomData.status = "preparing";
       }
-
-      if (gameType === "lentera-park") {
-        var assignments = buildAutoTeams(activeList);
-        await FB.assignTeamsBatch(activeRoomCode, assignments);
-      }
-
-      await FB.updateRoomState(activeRoomCode, {
-        status: "playing",
-        gameType: gameType,
-        subject: setup.subject || (activeRoomData && activeRoomData.subject) || "indonesia",
-          fallbackSubject: setup.fallbackSubject || "indonesia",
-        difficulty: setup.difficulty || (activeRoomData && activeRoomData.difficulty) || "sedang",
-        stageCount: Math.max(3, Math.min(10, Number(setup.stageCount || (activeRoomData && activeRoomData.stageCount) || 3))),
-        questionsPerStage: Number(setup.questionsPerStage || (activeRoomData && activeRoomData.questionsPerStage) || 10),
-        seed: sharedSeed,
-        missionData: aiItems,
-        startedAt: Date.now()
+      await generateAndStartRoom(false);
+    } catch (error) {
+      if (elPreparing) elPreparing.textContent = "Persiapan soal belum berhasil. Coba lagi atau gunakan bank soal lokal.";
+      if (callbacks.onNotify) callbacks.onNotify("Gagal menyiapkan soal: " + (error.message || "kesalahan generator"), "error");
+      if (callbacks.onQuestionRecovery) callbacks.onQuestionRecovery({
+        retry: async function () {
+          if (roomStartBusy) return false;
+          roomStartBusy = true;
+          try { await generateAndStartRoom(false); return true; }
+          finally { roomStartBusy = false; }
+        },
+        fallback: async function () {
+          if (roomStartBusy) return false;
+          roomStartBusy = true;
+          try { await generateAndStartRoom(true); return true; }
+          finally { roomStartBusy = false; }
+        }
       });
-    } catch (err) {
-      if (callbacks.onNotify) callbacks.onNotify("Gagal memulai permainan: " + (err.message || "coba lagi."), "error");
     } finally {
-      elHostStartBtn.disabled = false;
-      elHostStartBtn.textContent = "Mulai Game";
+      roomStartBusy = false;
+      if (elHostStartBtn) { elHostStartBtn.disabled = false; elHostStartBtn.textContent = "Coba mulai lagi"; }
+    }
+
+    async function generateAndStartRoom(useFallback) {
+      var aiItems;
+      if (useFallback) {
+        var localPool = window.LenteraContent.getBankItems("indonesia");
+        if (localPool.length < totalQuestions) throw new Error("Bank soal lokal hanya memiliki " + localPool.length + " soal valid, sedangkan dibutuhkan " + totalQuestions + ". Soal cadangan tidak dapat digunakan tanpa pengulangan.");
+        aiItems = window.LenteraContent.shuffle(localPool, window.LenteraContent.createRng("room-fallback-" + activeRoomCode + "-" + Date.now())).slice(0, totalQuestions);
+      } else {
+        if (typeof callbacks.onGenerateQuestions !== "function") throw new Error("Generator soal AI belum tersedia.");
+        var generated = await callbacks.onGenerateQuestions({ subject: "indonesia", difficulty: room.difficulty || setup.difficulty || "sedang", count: totalQuestions, onlyMcq: false, seed: activeRoomCode });
+        aiItems = generated && Array.isArray(generated.items) ? generated.items : [];
+      }
+      if (!Array.isArray(aiItems) || aiItems.length !== totalQuestions) throw new Error("Soal belum lengkap: " + (aiItems && aiItems.length || 0) + "/" + totalQuestions + ".");
+      var seenPrompts = Object.create(null);
+      aiItems = aiItems.map(function (item) {
+        var valid = window.LenteraContent.validateItem(item);
+        if (!valid) throw new Error("Ada soal dengan struktur tidak valid.");
+        var key = valid.prompt.toLowerCase().replace(/\s+/g, " ").trim();
+        if (seenPrompts[key]) throw new Error("Terdapat soal duplikat. Silakan coba generate ulang.");
+        seenPrompts[key] = true;
+        return valid;
+      });
+      var seed = activeRoomCode + "-" + Date.now();
+      await FB.updateRoomState(activeRoomCode, { missionData: aiItems, seed: seed });
+      await FB.updateRoomState(activeRoomCode, { status: "playing", startedAt: Date.now() });
+      if (elPreparing) elPreparing.classList.add("hidden");
+      if (callbacks.onQuestionRecovery) callbacks.onQuestionRecovery(null);
     }
   }
 
   function pushPlayerUpdate(patch, forceImmediate) {
-    if (!activeRoomCode || !currentUser) return;
-    FB.updatePlayerDoc(activeRoomCode, currentUser.uid, patch, forceImmediate);
+    if (!activeRoomCode || !currentUser) return Promise.reject(new Error("Tidak ada room atau pengguna aktif."));
+    return FB.updatePlayerDoc(activeRoomCode, currentUser.uid, patch, forceImmediate);
   }
 
-  function pickNextHost() {
-    var others = activePlayers
-      .filter(function (p) { return currentUser && p.uid !== currentUser.uid && !p.kicked; })
-      .sort(function (a, b) { return Number(a.joinedAt || 0) - Number(b.joinedAt || 0); });
-    return others.length > 0 ? others[0] : null;
-  }
 
   function resetRoomState() {
     cleanupSubscription();
+    if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
+    cleanupScheduled = false;
+    cleanupAttempts = 0;
+    finishTransitionBusy = false;
+    roomStartBusy = false;
+    if (elPreparing) elPreparing.classList.add("hidden");
+    if (callbacks.onQuestionRecovery) callbacks.onQuestionRecovery(null);
     activeRoomCode = null;
     activeRoomData = null;
     activePlayers = [];
@@ -709,8 +707,7 @@ window.LenteraMabar = (function () {
 
   async function leaveMabarRoom() {
     if (activeRoomCode && currentUser) {
-      var nextHost = isHost ? pickNextHost() : null;
-      await FB.leaveRoom(activeRoomCode, currentUser.uid, nextHost);
+      await FB.leaveRoom(activeRoomCode, currentUser.uid);
     }
     resetRoomState();
   }
@@ -721,24 +718,45 @@ window.LenteraMabar = (function () {
 
   function showResultLeaderboard() {
     if (!elResultLeaderboardWrap) return;
-    var active = activePlayers.filter(function (p) { return !p.kicked; });
-    if (activeRoomCode && active.length > 0) {
+    var sorted = sortPlayers(activePlayers);
+    if (activeRoomCode && sorted.length > 0) {
       elResultLeaderboardWrap.classList.remove("hidden");
-      renderLeaderboardInto(elResultLeaderboardList, active, active.length);
-    } else {
+      var title = document.getElementById("result-leaderboard-title");
+      if (title) title.textContent = activeRoomData && activeRoomData.status === "finished" ? "Peringkat Akhir" : "Peringkat Sementara";
+      var podium = document.getElementById("result-podium");
+      if (podium) {
+        podium.textContent = "";
+        var podiumOrder = [
+          { player: sorted[1], rank: 2, medal: "🥈" },
+          { player: sorted[0], rank: 1, medal: "🥇" },
+          { player: sorted[2], rank: 3, medal: "🥉" }
+        ];
+        podiumOrder.forEach(function (entry) {
+          var player = entry.player;
+          if (!player) return;
+          var card = document.createElement("div");
+          card.className = "podium-place podium-rank-" + entry.rank;
+          var medal = document.createElement("span");
+          medal.className = "podium-medal";
+          medal.textContent = entry.medal;
+          var name = document.createElement("strong");
+          name.textContent = player.name || "Pemain";
+          var character = document.createElement("span");
+          character.textContent = getCharById(player.characterId).name;
+          var score = document.createElement("span");
+          score.textContent = (Number(player.score) || 0) + " poin";
+          card.appendChild(medal); card.appendChild(name); card.appendChild(character); card.appendChild(score);
+          podium.appendChild(card);
+        });
+      }
+      var remaining = sorted.slice(3);
+      elResultLeaderboardList.classList.toggle("hidden", remaining.length === 0);
+      renderLeaderboardInto(elResultLeaderboardList, remaining, remaining.length, 3);
+    } else if (!(activeRoomData && activeRoomData.status === "finished" && elResultLeaderboardWrap && !elResultLeaderboardWrap.classList.contains("hidden"))) {
       elResultLeaderboardWrap.classList.add("hidden");
     }
   }
 
-  function getRivalTeams(myTeamId) {
-    var map = {};
-    activePlayers.forEach(function (p) {
-      if (!p.teamId || p.teamId === myTeamId || p.kicked) return;
-      if (!map[p.teamId]) map[p.teamId] = { teamId: p.teamId, teamName: p.teamName || p.teamId, score: 0 };
-      map[p.teamId].score += Number(p.score || 0);
-    });
-    return Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return b.score - a.score; });
-  }
 
   function setUser(user) {
     currentUser = user;
@@ -774,12 +792,15 @@ window.LenteraMabar = (function () {
     elResultLeaderboardList = document.getElementById("result-leaderboard-list");
     elModTableBody = document.getElementById("moderator-lobby-tbody");
     elModLiveTbody = document.getElementById("moderator-live-tbody");
+    elPreparing = document.getElementById("mabar-preparing");
 
     if (elUsernameInput) {
       elUsernameInput.value = AUTH_STORE.getMabarUsername() || "";
       elUsernameInput.addEventListener("change", function () {
         var name = getPlayerUsername();
-        if (activeRoomCode && currentUser) pushPlayerUpdate({ name: name }, true);
+        if (activeRoomCode && currentUser) pushPlayerUpdate({ name: name }, true).catch(function (writeError) {
+          if (callbacks.onNotify) callbacks.onNotify("Gagal menyimpan nama pemain: " + writeError.message, "error");
+        });
       });
     }
 
@@ -788,7 +809,10 @@ window.LenteraMabar = (function () {
     if (elBtnJoin) elBtnJoin.addEventListener("click", joinMabarRoom);
     if (elBtnUpdateMax) elBtnUpdateMax.addEventListener("click", handleUpdateMaxPlayers);
     if (elHostStartBtn) elHostStartBtn.addEventListener("click", hostStartMabar);
-    if (elLeaveRoomBtn) elLeaveRoomBtn.addEventListener("click", leaveMabarRoom);
+    if (elLeaveRoomBtn) elLeaveRoomBtn.addEventListener("click", async function () {
+      try { await leaveMabarRoom(); }
+      catch (leaveError) { if (callbacks.onNotify) callbacks.onNotify(leaveError.message || "Gagal keluar dari ruang.", "error"); }
+    });
     var skillModal = document.getElementById("hero-skill-modal");
     var btnCloseSkill = document.getElementById("btn-close-hero-skill");
     var btnOkSkill = document.getElementById("btn-ok-hero-skill");
@@ -803,8 +827,12 @@ window.LenteraMabar = (function () {
     if (elCopyCodeBtn) {
       elCopyCodeBtn.addEventListener("click", function () {
         if (!activeRoomCode) return;
-        if (navigator.clipboard) navigator.clipboard.writeText(activeRoomCode).catch(function () {});
-        if (callbacks.onNotify) callbacks.onNotify("Kode ruang " + activeRoomCode + " disalin.", "info");
+        if (!navigator.clipboard) { if (callbacks.onNotify) callbacks.onNotify("Fitur salin tidak tersedia di browser ini.", "error"); return; }
+        navigator.clipboard.writeText(activeRoomCode).then(function () {
+          if (callbacks.onNotify) callbacks.onNotify("Kode ruang " + activeRoomCode + " disalin.", "success");
+        }).catch(function (copyError) {
+          if (callbacks.onNotify) callbacks.onNotify("Gagal menyalin kode: " + copyError.message, "error");
+        });
       });
     }
   }
@@ -819,11 +847,9 @@ window.LenteraMabar = (function () {
     updatePlayerName: updatePlayerName,
     pushPlayerUpdate: pushPlayerUpdate,
     getActivePlayers: function () { return activePlayers.slice(); },
-    getRivalTeams: getRivalTeams,
     showResultLeaderboard: showResultLeaderboard,
     resetLaunchFlag: function () { hasLaunchedGame = false; },
     isInRoom: function () { return Boolean(activeRoomCode); },
-    isHost: function () { return isHost; },
     leaveMabarRoom: leaveMabarRoom
   };
 })();

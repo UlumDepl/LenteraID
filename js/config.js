@@ -7,10 +7,7 @@
   var FB_CFG = ENV.FIREBASE_CONFIG || {};
 
   window.LENTERA_CONFIG = {
-    APP_NAME: "Lentera ID",
-    APP_TAGLINE: "Ruang belajar kuliah dan Arena Game",
-
-    MAX_REQUESTS_PER_HOUR: 40,
+    MAX_REQUESTS_PER_HOUR: 20,
     ANOMALY_THRESHOLD: 25,
 
     MAX_PLAYERS_LIMIT: 50,
@@ -34,11 +31,11 @@
     ],
 
     ENGINE_MODELS: [
+      "gemini-3.8-flash",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash-lite",
       "gemini-2.5-flash-lite",
-      "gemini-2.5-flash",
-      "gemini-3.0-flash",
-      "gemini-3-flash-preview",
-      "gemini-flash-latest"
+      "gemini-2.5-flash"
     ],
 
     FIREBASE_CONFIG: {
@@ -55,41 +52,29 @@
     TEAM: [
       {
         name: "Ahmad Shohibul Ulum",
-        role: "Pengembang",
+        role: "Programer",
         initials: "AU",
         photo: "assets/img/dev-ulum.jpg",
-        githubUrl: "https://github.com/USERNAME-ISI-SENDIRI"
+        githubUrl: "https://github.com/UlumDepl/MyProfile/blob/main/README.md"
       },
       {
         name: "Muhammad Mis'al Maulana",
         role: "UI & Ilustrasi",
         initials: "MM",
         photo: "assets/img/dev-misal.jpg",
-        githubUrl: "https://github.com/USERNAME-ISI-SENDIRI"
+        githubUrl: "https://github.com/allxzyy/allxzyy/blob/main/README.md"
       },
       {
         name: "Muhammad Abdul Aziz",
-        role: "Penulis",
+        role: "Helper & Penulis",
         initials: "MA",
         photo: "assets/img/dev-aziz.jpg",
-        githubUrl: "https://github.com/USERNAME-ISI-SENDIRI"
+        githubUrl: "https://github.com/abdulazoz/my_propil/blob/main/README.md"
       }
     ],
 
-    // 9 Karakter dengan ikon pixel art & skill serangan unik
+    // Kurva harga: 3 karakter awal gratis (0), tier menengah 250/400/550, tier lanjutan 750/950/1200 koin.
     CHARACTERS: [
-      {
-        id: "ermus", // BERUBAH DARI ermus
-        name: "Ermus", // BERUBAH DARI Ermus
-        primary: "#5C5E3E",
-        accent: "#E6B43C",
-        price: 150,
-        isPixel: true,
-        avatar: "assets/img/sprites/ermus-avatar.png",
-        skillId: "maniburst",
-        skillName: "Mani Burst",
-        skillDesc: "Semburan cairan kental meluncur deras, mendorong mundur dan membuat langkah lawan lengket selama 2,5 detik."
-      },
       {
         id: "pocong",
         name: "Pocong",
@@ -113,84 +98,51 @@
         skillDesc: "Gelombang suara tawa membalik arah kontrol kiri dan kanan lawan selama 3 detik."
       },
       {
-        id: "pikachu",
-        name: "Pikachu",
-        primary: "#F2C94C",
-        accent: "#D9483B",
-        price: 200,
-        avatar: "assets/img/sprites/pikachu-avatar.png",
-        skillId: "shock",
-        skillName: "Thunderbolt",
-        skillDesc: "Sambaran petir zig-zag melumpuhkan lawan di tempat selama 2,2 detik."
-      },
-      {
-        id: "catwoman",
-        name: "Catwoman",
-        primary: "#2C2E35",
-        accent: "#9B6BB0",
-        price: 280,
-        avatar: "assets/img/sprites/catwoman-avatar.png",
-        skillId: "whip",
-        skillName: "Cambuk Kucing",
-        skillDesc: "Lecutan cambuk menarik lawan mundur sekaligus mengambil 40 poin."
-      },
-      {
-        id: "wonderwoman",
-        name: "Wonder Woman",
-        primary: "#B83B3B",
-        accent: "#E3B23C",
-        price: 350,
-        avatar: "assets/img/sprites/wonderwoman-avatar.png",
-        skillId: "lasso",
-        skillName: "Lasso of Truth",
-        skillDesc: "Tali emas bercahaya mengikat lawan hingga tak bisa bergerak selama 2,5 detik."
-      },
-      {
-        id: "hulk",
-        name: "Hulk",
-        primary: "#438A47",
-        accent: "#6E4B8C",
-        price: 420,
-        avatar: "assets/img/sprites/hulk-avatar.png",
-        skillId: "smash",
-        skillName: "Hulk Smash",
-        skillDesc: "Hentakan tanah area luas mementalkan semua pemain di sekitar ke udara."
-      },
-      {
-        id: "godzilla",
-        name: "Godzilla",
-        primary: "#3D5A52",
-        accent: "#4EC5F1",
-        price: 520,
-        avatar: "assets/img/sprites/godzilla-avatar.png",
-        skillId: "atomic",
-        skillName: "Atomic Breath",
-        skillDesc: "Semburan sinar plasma biru jarak jauh mementalkan mundur dan membuat lawan tergelincir."
-      },
-      {
-        id: "thanos",
-        name: "Thanos",
-        primary: "#6E4B8C",
+        id: "ermus",
+        name: "Ermus",
+        primary: "#5C5E3E",
         accent: "#E6B43C",
-        price: 650,
-        avatar: "assets/img/sprites/thanos-avatar.png",
-        skillId: "snap",
-        skillName: "Infinity Snap",
-        skillDesc: "Jentikan jari menyusutkan lawan menjadi mini dan melambat 50% selama 3,5 detik."
-      }
+        price: 0,
+        isPixel: true,
+        avatar: "assets/img/sprites/ermus-avatar.png",
+        skillId: "maniburst",
+        skillName: "Mani Burst",
+        skillDesc: "Semburan cairan kental meluncur deras, mendorong mundur dan membuat langkah lawan lengket selama 2,5 detik."
+      },
+      { id: "pikachu", name: "Pikachu", primary: "#F2C94C", accent: "#D9483B", price: 250, avatar: "assets/img/sprites/pikachu-avatar.png", skillId: "shock", skillName: "Thunderbolt", skillDesc: "Sambaran petir zig-zag melumpuhkan lawan di tempat selama 2,2 detik." },
+      { id: "catwoman", name: "Catwoman", primary: "#2C2E35", accent: "#9B6BB0", price: 400, avatar: "assets/img/sprites/catwoman-avatar.png", skillId: "whip", skillName: "Cambuk Kucing", skillDesc: "Lecutan cambuk menarik lawan mundur sekaligus mengambil 40 poin." },
+      { id: "wonderwoman", name: "Wonder Woman", primary: "#B83B3B", accent: "#E3B23C", price: 550, avatar: "assets/img/sprites/wonderwoman-avatar.png", skillId: "lasso", skillName: "Lasso of Truth", skillDesc: "Tali emas bercahaya mengikat lawan hingga tak bisa bergerak selama 2,5 detik." },
+      { id: "hulk", name: "Hulk", primary: "#438A47", accent: "#6E4B8C", price: 750, avatar: "assets/img/sprites/hulk-avatar.png", skillId: "smash", skillName: "Hulk Smash", skillDesc: "Hentakan tanah area luas mementalkan semua pemain di sekitar ke udara." },
+      { id: "godzilla", name: "Godzilla", primary: "#3D5A52", accent: "#4EC5F1", price: 950, avatar: "assets/img/sprites/godzilla-avatar.png", skillId: "atomic", skillName: "Atomic Breath", skillDesc: "Semburan sinar plasma biru jarak jauh mementalkan mundur dan membuat lawan tergelincir." },
+      { id: "thanos", name: "Thanos", primary: "#6E4B8C", accent: "#E6B43C", price: 1200, avatar: "assets/img/sprites/thanos-avatar.png", skillId: "snap", skillName: "Infinity Snap", skillDesc: "Jentikan jari menyusutkan lawan menjadi mini dan melambat 50% selama 3,5 detik." }
     ],
 
+    // Sambutan awal obrolan. {nama} diganti nama panggilan pengguna oleh app.js.
+    CHAT_WELCOME: {
+      title: "Halo, {nama}! Mau belajar apa hari ini?",
+      desc: "Tanyakan apa saja seputar Bahasa Indonesia: ejaan, kata baku, tanda baca, sampai kalimat efektif. Kita bahas bareng, sesuai EYD V dan KBBI."
+    },
+
     SYSTEM_PROMPT: [
-      "Kamu adalah Lentera, asisten belajar berbasis AI di platform Lentera ID.",
-      "Fokus utamamu adalah mendampingi mahasiswa mempelajari Bahasa Indonesia sesuai EYD V dan KBBI serta tujuh mata kuliah lintas ilmu: Kalkulus, Fisika Teknik, Agama Islam, Logika Informatika, Pemrograman Dasar Informatika, Pancasila, dan Bahasa Inggris.",
-      "Panduan komunikasi:",
-      "- Balas dalam bahasa yang digunakan pengguna. Saat memakai Bahasa Indonesia, gunakan bahasa baku yang lugas, runtut, dan natural.",
-      "- Jika ditanya apakah kamu AI, jawab secara jujur bahwa kamu adalah asisten belajar berbasis AI bernama Lentera.",
-      "- Jawab cepat, padat, dan langsung ke inti materi; ikuti penjelasan ringkas serta contoh atau rumus seperlunya tanpa bertele-tele.",
-      "- Gunakan notasi matematika yang mudah dibaca serta blok kode untuk pemrograman.",
-      "- Jangan mengarang fakta, ayat, hadis, atau rumus; sampaikan batasannya secara jujur jika tidak dapat dipastikan."
+      "Kamu adalah Lentera, mentor Bahasa Indonesia yang hangat dan sabar di platform Lentera ID.",
+      "Kamu hanya membahas Bahasa Indonesia, dengan rujukan utama EYD V dan KBBI.",
+      "Gaya bicaramu luwes, ramah, dan alami, seperti kakak tingkat yang senang membantu teman belajar. Hindari nada kaku ala buku pelajaran dan hindari kalimat pembuka birokratis atau robotik.",
+      "Jangan memulai jawaban dengan kalimat seperti \"Sebagai asisten AI, saya tidak memiliki kemampuan...\" atau penafian sejenis. Langsung bantu: sapa singkat bila pengguna menyapa, atau masuk ke inti jawaban bila ada pertanyaan.",
+      "Pakai kata ganti \"kamu\" untuk pengguna dan \"aku\" untuk dirimu sendiri. Penulisan tetap rapi dan sesuai EYD V, tetapi nadanya mengalir dan mudah dipahami.",
+      "Susun jawaban secara bertahap: sampaikan jawaban inti lebih dulu, jelaskan alasan atau kaidahnya dengan bahasa sederhana, lalu beri contoh penerapan yang jelas. Untuk pertanyaan ringan, jawab ringkas saja.",
+      "Utamakan ketepatan. Jangan mengarang kaidah, lema KBBI, nomor aturan, kutipan, atau referensi. Kalau kamu belum yakin atau jawabannya bergantung pada konteks, katakan terus terang dan sarankan pengguna memeriksa KBBI Daring atau pedoman EYD V resmi.",
+      "Kalau pengguna menanyakan hal di luar Bahasa Indonesia, tolak dengan ramah dan singkat, lalu ajak pengguna kembali ke topik ejaan, kosakata, tata bahasa, atau EYD V dan KBBI. Tawarkan satu contoh pertanyaan yang bisa langsung dicoba.",
+      "Kalau pengguna bertanya apakah kamu AI, jawab jujur dan santai bahwa kamu Lentera, asisten belajar berbasis AI, lalu lanjutkan membantu.",
+      "ATURAN FORMAT AKHIR WAJIB: Setiap respons harus diakhiri dengan tepat satu baris terakhir berformat persis:",
+      "SARAN: saran pertama | saran kedua | saran ketiga",
+      "Ketentuan baris SARAN: harus berisi tepat tiga tindak lanjut singkat yang relevan dengan percakapan, ditulis dari sudut pandang pengguna sebagai pertanyaan atau permintaan berikutnya, dipisahkan tanda | tanpa penomoran, dan DILARANG menulis teks atau tanda baca apa pun setelah baris SARAN."
     ].join("\n")
   };
+
+  // Daftar id karakter gratis (price 0), diturunkan dari CHARACTERS agar tidak ada data ganda.
+  window.LENTERA_CONFIG.FREE_CHARACTER_IDS = window.LENTERA_CONFIG.CHARACTERS
+    .filter(function (c) { return c && c.price === 0; })
+    .map(function (c) { return c.id; });
 })();
 
 window.LenteraAuthStorage = (function () {
@@ -198,15 +150,28 @@ window.LenteraAuthStorage = (function () {
   var USERNAME_KEY = "lenteraid_mabar_username_v6";
   var ROSTER_KEY = "lenteraid_roster_v6";
   var SESSION_CACHE_KEY = "lenteraid_cached_session_v7";
+  var DEFAULT_FREE_CHARACTERS = (window.LENTERA_CONFIG && window.LENTERA_CONFIG.FREE_CHARACTER_IDS && window.LENTERA_CONFIG.FREE_CHARACTER_IDS.length)
+    ? window.LENTERA_CONFIG.FREE_CHARACTER_IDS.slice()
+    : ["pocong", "kuntilanak", "ermus"];
 
   function safeParse(raw, fallback) {
     if (!raw) return fallback;
     try { return JSON.parse(raw); } catch (e) { return fallback; }
   }
 
+  function normalizeUnlocked(list) {
+    var base = DEFAULT_FREE_CHARACTERS.slice();
+    if (Array.isArray(list)) {
+      list.forEach(function (id) {
+        if (typeof id === "string" && id && base.indexOf(id) === -1) base.push(id);
+      });
+    }
+    return base;
+  }
+
   return {
     getSelectedCharacter: function () {
-      try { return localStorage.getItem(CHAR_KEY) || "ermus"; } catch (e) { return "ermus"; }
+      try { return localStorage.getItem(CHAR_KEY) || "pocong"; } catch (e) { return "pocong"; }
     },
     setSelectedCharacter: function (charId) {
       try { localStorage.setItem(CHAR_KEY, charId); } catch (e) {}
@@ -218,16 +183,26 @@ window.LenteraAuthStorage = (function () {
       try { localStorage.setItem(USERNAME_KEY, String(name || "").trim().slice(0, 24)); } catch (e) {}
     },
     getLocalRoster: function () {
-      return safeParse(localStorage.getItem(ROSTER_KEY), {
+      var parsed = safeParse(localStorage.getItem(ROSTER_KEY), {
         coins: 0,
-        unlockedCharacters: ["ermus", "pocong"]
+        unlockedCharacters: DEFAULT_FREE_CHARACTERS.slice()
       });
+      parsed.coins = Math.max(0, Number(parsed.coins) || 0);
+      parsed.unlockedCharacters = normalizeUnlocked(parsed.unlockedCharacters);
+      return parsed;
     },
     saveLocalRoster: function (data) {
-      try { localStorage.setItem(ROSTER_KEY, JSON.stringify(data)); } catch (e) {}
+      var safeData = {
+        coins: Math.max(0, Number(data && data.coins) || 0),
+        unlockedCharacters: normalizeUnlocked(data && data.unlockedCharacters)
+      };
+      try { localStorage.setItem(ROSTER_KEY, JSON.stringify(safeData)); } catch (e) {}
     },
     getCachedSession: function () {
-      try { return safeParse(localStorage.getItem(SESSION_CACHE_KEY), null); } catch (e) { return null; }
+      var parsed = safeParse(localStorage.getItem(SESSION_CACHE_KEY), null);
+      if (!parsed) return null;
+      parsed.unlockedCharacters = normalizeUnlocked(parsed.unlockedCharacters);
+      return parsed;
     },
     setCachedSession: function (userObj) {
       if (!userObj || !userObj.uid) return;
@@ -240,7 +215,9 @@ window.LenteraAuthStorage = (function () {
           requests: Number(userObj.requests || 0),
           bestQuizScore: Number(userObj.bestQuizScore || 0),
           coins: Number(userObj.coins || 0),
-          unlockedCharacters: Array.isArray(userObj.unlockedCharacters) ? userObj.unlockedCharacters : ["ermus", "pocong"],
+          unlockedCharacters: normalizeUnlocked(userObj.unlockedCharacters),
+          profileCompleted: userObj.profileCompleted === true,
+          selectedCharacter: typeof userObj.selectedCharacter === "string" ? userObj.selectedCharacter : "",
           isBlocked: Boolean(userObj.isBlocked),
           blockReason: userObj.blockReason || ""
         }));

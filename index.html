@@ -4,15 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://cdnjs.cloudflare.com https://apis.google.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; img-src 'self' data: https:; font-src 'self' https://cdnjs.cloudflare.com data:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.cloudfunctions.net https://*.workers.dev https://generativelanguage.googleapis.com https://aiplatform.googleapis.com; frame-src https://*.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'self';" />
-  <title>Lentera ID — Ruang belajar kuliah dan Arena Game</title>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css" />
-  <link rel="stylesheet" href="css/style.css?v=5.0.0" />
+  <title>Lentera ID — Ruang Belajar Bahasa Indonesia</title>
+  <link rel="stylesheet" href="css/style.css?v=5.2.0" />
 </head>
 <body>
   <!-- Halaman Masuk (Khusus Google) -->
   <div id="login-screen" class="login-screen hidden">
     <div class="login-card">
-      <div class="brand-mark" style="margin-bottom:16px;">
+      <div class="brand-mark login-brand">
         <span class="brand-icon">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/>
@@ -23,7 +22,7 @@
 
       <h1>Masuk ke Lentera ID</h1>
       <p class="subtitle">
-        Gunakan akun Google untuk belajar Bahasa Indonesia dan mata kuliah lintas ilmu, mengumpulkan koin karakter, serta bermain di Arena Game.
+        Gunakan akun Google untuk belajar Bahasa Indonesia, mengumpulkan koin karakter, dan bermain di Arena Game.
       </p>
 
       <label class="checkbox-row">
@@ -42,9 +41,9 @@
     </div>
 
     <div class="login-footer-links">
-      <a href="copyright.html">&copy; 2026 Lentera ID &mdash; Hak Cipta &amp; Tim</a>
-      <span>&bull;</span>
-      <a href="admin.html">Panel Admin</a>
+      <a href="#view-copyright" data-open-copyright>&copy; 2026 Lentera ID &mdash; Hak Cipta &amp; Tim</a>
+      <span class="hidden" data-admin-link aria-hidden="true">&bull;</span>
+      <a href="admin.html" class="hidden" data-admin-link>Panel Admin</a>
     </div>
   </div>
 
@@ -77,36 +76,42 @@
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4"/><path d="M8 10v4"/><circle cx="15" cy="11" r="1"/><circle cx="18" cy="13" r="1"/>
           </svg>
-          Arena Game
+          Arena Games
         </button>
         <button type="button" class="nav-item" data-view="copyright">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="10"/><path d="M14.83 14.83a4 4 0 1 1 0-5.66"/>
           </svg>
-          Hak Cipta &amp; Tim
+          Tentang
         </button>
+        <a href="admin.html" target="_blank" rel="noopener noreferrer" class="nav-item hidden" data-admin-link>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5l-8-3z"/><path d="m9 12 2 2 4-4"/>
+          </svg>
+          Admin
+        </a>
       </nav>
 
       <div class="history-section">
         <div class="nav-label">
           <span>Riwayat obrolan</span>
-          <button type="button" id="btn-new-chat" class="btn btn-outline btn-sm" style="padding:3px 8px;min-height:26px;font-size:0.75rem;">+ Baru</button>
+          <button type="button" id="btn-new-chat" class="btn btn-outline btn-sm">+ Baru</button>
         </div>
         <div id="chat-history-list" class="history-list"></div>
       </div>
 
       <div class="quota-box">
         <div class="quota-header">
-          <span>Kuota pesan / jam</span>
+          <span>Batas pesan per jam</span>
           <span id="quota-text">0</span>
         </div>
         <div class="progress-track">
-          <div id="quota-bar" class="progress-fill" style="width: 0%"></div>
+          <div id="quota-bar" class="progress-fill"></div>
         </div>
       </div>
 
       <div class="sidebar-footer">
-        <button type="button" id="btn-open-profile" class="user-card user-card-btn" title="Ubah nama akun">
+        <button type="button" id="btn-open-profile" class="user-card user-card-btn" title="Ubah nama panggilan">
           <div class="avatar" id="user-avatar">P</div>
           <div class="user-meta">
             <div class="user-name" id="user-name">Pengguna</div>
@@ -125,12 +130,12 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
           </button>
           <div>
-            <h2 id="view-title">Lentera</h2>
-            <p id="view-subtitle">Teman belajar Bahasa Indonesia dan mata kuliah lintas ilmu.</p>
+            <h2 id="view-title">Lentera Ai</h2>
+            <p id="view-subtitle">Asisten belajar Bahasa Indonesia.</p>
           </div>
         </div>
         <div class="topbar-right">
-          <button type="button" id="btn-theme-toggle" class="icon-btn" data-theme-toggle aria-label="Ganti tema">
+          <button type="button" class="icon-btn" data-theme-toggle aria-label="Ganti tema">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
           </button>
         </div>
@@ -138,33 +143,18 @@
 
       <div id="blocked-banner" class="blocked-banner hidden" role="alert">
         <strong>Akses dibatasi:</strong>
-        <span id="blocked-reason">Akun Anda dibatasi sementara oleh administrator.</span>
+        <span id="blocked-reason">Akunmu sedang dibatasi oleh admin.</span>
       </div>
 
       <!-- VIEW 1: OBROLAN BELAJAR -->
       <section id="view-chat" class="view-panel">
-        <div class="chat-context-bar">
-          <label for="chat-subject-select">Konteks mata kuliah:</label>
-          <select id="chat-subject-select" class="select-input">
-            <option value="indonesia" selected>Bahasa Indonesia</option>
-            <option value="kalkulus">Kalkulus</option>
-            <option value="fisika">Fisika Teknik</option>
-            <option value="agama">Agama Islam</option>
-            <option value="logika">Logika Informatika</option>
-            <option value="pemrograman">Pemrograman Dasar Informatika</option>
-            <option value="pancasila">Pancasila</option>
-            <option value="inggris">Bahasa Inggris</option>
-            <option value="acak">Semua Mata Kuliah</option>
-          </select>
-        </div>
-
         <div id="chat-messages" class="chat-messages"></div>
 
         <form id="chat-form" class="chat-input-bar">
           <textarea
             id="chat-input"
             rows="1"
-            placeholder="Tulis pertanyaan materi..."
+            placeholder="Tanya soal ejaan, kata baku..."
             required
           ></textarea>
           <button type="submit" id="btn-send" class="btn btn-primary">Kirim</button>
@@ -174,89 +164,128 @@
       <!-- VIEW 2: ARENA GAME -->
       <section id="view-quiz" class="view-panel hidden">
         <div class="quiz-container">
-          <!-- Layar Pengaturan: 3 Langkah dalam 1 Layar -->
+          <!-- Layar Pengaturan Permainan -->
           <div id="game-setup-view" class="quiz-card">
             <div class="setup-step">
-              <div class="step-label">1. Pilih materi</div>
-              <div id="subject-chips" class="subject-chips-grid" role="group" aria-label="Pilih materi"></div>
-              <p id="chat-context-note" class="step-note hidden"></p>
+              <div class="step-label">1. Pilih permainan</div>
+              <div id="game-carousel-wrap" class="carousel-wrap" aria-roledescription="carousel" aria-label="Pilihan permainan">
+                <button type="button" id="btn-game-prev" class="carousel-arrow" aria-label="Permainan sebelumnya">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                </button>
+                <div id="game-cards-grid" class="carousel-track" role="group" aria-label="Pilih jenis permainan"></div>
+                <button type="button" id="btn-game-next" class="carousel-arrow" aria-label="Permainan berikutnya">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+                </button>
+              </div>
+              <div id="game-carousel-dots" class="carousel-dots hidden" aria-label="Penanda posisi permainan"></div>
             </div>
 
             <div class="setup-step">
-              <div class="step-label">2. Pilih game</div>
-              <div id="game-cards-grid" class="game-pick-grid" role="group" aria-label="Pilih jenis permainan"></div>
-            </div>
+              <div class="step-label">2. Atur permainanmu</div>
 
-            <div class="setup-step">
-              <div class="step-label">3. Atur main</div>
+              <div class="form-group">
+                <label>Mode bermain</label>
+                <div id="play-mode-group" class="game-mode-switch" role="group" aria-label="Pilih mode bermain">
+                  <button type="button" class="game-mode-switch-btn active" data-play-mode="solo" aria-pressed="true">
+                    <strong>Solo</strong>
+                    <small>Main sendiri dengan santai</small>
+                  </button>
+                  <button type="button" class="game-mode-switch-btn" data-play-mode="mabar" aria-pressed="false">
+                    <strong>Bareng Teman</strong>
+                    <small>Buat ruang mabar dengan kode</small>
+                  </button>
+                </div>
+              </div>
+
               <div class="setup-controls-grid">
-                <div class="form-group">
+                <div class="form-group hidden" id="player-count-group">
                   <label for="player-count-number">Jumlah pemain</label>
                   <div class="player-count-row">
-                    <input type="range" id="player-count-slider" class="range-input" min="1" step="1" value="1" aria-label="Geser jumlah pemain" />
-                    <input type="number" id="player-count-number" class="text-input player-num-input" min="1" step="1" value="1" />
+                    <input type="range" id="player-count-slider" class="range-input" min="2" max="50" step="1" value="4" aria-label="Ubah jumlah pemain" />
+                    <input type="number" id="player-count-number" class="text-input player-num-input" min="2" max="50" step="1" value="4" />
                   </div>
-                  <small id="player-mode-note" class="step-note">Mode Solo</small>
+                  <small id="player-mode-note" class="step-note">Bermain Sendiri</small>
                 </div>
 
                 <div class="form-group">
-                  <label for="stage-count-number">Jumlah stage</label>
+                  <label for="stage-count-number">Jumlah level</label>
                   <div class="player-count-row">
-                    <input type="range" id="stage-count-slider" class="range-input" min="3" max="10" step="1" value="3" aria-label="Geser jumlah stage" />
+                    <input type="range" id="stage-count-slider" class="range-input" min="3" max="10" step="1" value="3" aria-label="Ubah jumlah level" />
                     <input type="number" id="stage-count-number" class="text-input player-num-input" min="3" max="10" step="1" value="3" />
                   </div>
-                </div>
-
-                <div class="form-group">
-                  <label for="quiz-difficulty">Tingkat kesulitan</label>
-                  <select id="quiz-difficulty" class="select-input">
-                    <option value="mudah">Mudah</option>
-                    <option value="sedang" selected>Sedang</option>
-                    <option value="sulit">Sulit</option>
-                  </select>
-                </div>
-
-                <div class="form-group" id="q-per-stage-group">
-                  <label for="q-per-stage-select">Soal per stage</label>
-                  <select id="q-per-stage-select" class="select-input">
-                    <option value="5">5 soal per stage</option>
-                    <option value="10" selected>10 soal per stage</option>
-                  </select>
                 </div>
 
                 <div class="form-group hidden" id="host-mode-group">
                   <label for="host-mode-select">Peran pembuat ruang</label>
                   <select id="host-mode-select" class="select-input">
-                    <option value="play" selected>Ikut bermain + Moderator</option>
-                    <option value="moderator">Hanya Moderator</option>
+                    <option value="play" selected>Ikut bermain</option>
+                    <option value="moderator">Hanya mengawasi</option>
                   </select>
                 </div>
-
-
               </div>
 
-              <!-- Pilih Karakter & Skill Unik -->
+              <!-- Pengaturan dinamis: isinya mengikuti permainan yang dipilih -->
+              <div id="dynamic-game-settings" class="dynamic-settings">
+                <div class="form-group">
+                  <label id="difficulty-label">Tingkat kesulitan</label>
+                  <div id="difficulty-cards-group" class="option-card-group" role="radiogroup" aria-labelledby="difficulty-label">
+                    <button type="button" class="option-card" role="radio" aria-checked="false" data-setting="difficulty" data-value="mudah">Mudah</button>
+                    <button type="button" class="option-card" role="radio" aria-checked="true" data-setting="difficulty" data-value="sedang">Sedang</button>
+                    <button type="button" class="option-card" role="radio" aria-checked="false" data-setting="difficulty" data-value="sulit">Sulit</button>
+                  </div>
+                </div>
+
+                <div class="form-group" id="q-per-stage-group">
+                  <label id="q-per-stage-label">Soal per level</label>
+                  <div id="q-per-stage-cards" class="option-card-group" role="radiogroup" aria-labelledby="q-per-stage-label">
+                    <button type="button" class="option-card" role="radio" aria-checked="false" data-setting="questionsPerStage" data-value="5">5 soal</button>
+                    <button type="button" class="option-card" role="radio" aria-checked="true" data-setting="questionsPerStage" data-value="10">10 soal</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Pilih karakter (carousel) -->
               <div class="wardrobe-box">
                 <div class="wardrobe-head">
                   <strong>Pilih karakter</strong>
                   <span class="hud-pill" id="user-coins-badge">Koin Lentera: 0</span>
                 </div>
-                <div id="character-selector-grid" class="char-select-grid"></div>
+                <div id="character-carousel-wrap" class="carousel-wrap char-carousel" aria-roledescription="carousel" aria-label="Pilihan karakter">
+                  <button type="button" id="btn-char-prev" class="carousel-arrow" aria-label="Karakter sebelumnya">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                  </button>
+                  <div id="character-carousel-stage" class="char-stage">
+                    <div id="character-selector-grid" class="carousel-track" role="group" aria-label="Daftar karakter"></div>
+                  </div>
+                  <button type="button" id="btn-char-next" class="carousel-arrow" aria-label="Karakter berikutnya">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+                  </button>
+                </div>
+                <div id="char-carousel-dots" class="carousel-dots hidden" aria-label="Penanda posisi karakter"></div>
               </div>
 
               <div class="setup-footer-row">
-                <span id="game-personal-best" class="step-note">Rekor pribadi: 0</span>
-                <button type="button" id="btn-start-quiz" class="btn btn-primary">Mulai Solo</button>
+                <span id="game-personal-best" class="step-note">Rekor terbaikmu: 0</span>
+                <button type="button" id="btn-start-quiz" class="btn btn-primary">Mulai Main</button>
               </div>
               <p id="quiz-status-msg" class="error-text hidden"></p>
+
+              <!-- Pemulihan jika AI Gagal Menyiapkan Soal -->
+              <div id="question-recovery-box" class="recovery-box hidden" role="alert">
+                <p class="recovery-msg">Soalnya belum berhasil disiapkan. Mau coba lagi atau pakai soal cadangan?</p>
+                <div class="recovery-actions">
+                  <button type="button" id="btn-retry-generate" class="btn btn-primary btn-sm">Coba Lagi</button>
+                  <button type="button" id="btn-fallback-bank" class="btn btn-secondary btn-sm">Pakai Soal Cadangan</button>
+                </div>
+              </div>
             </div>
 
             <!-- Gabung Ruang Mabar dengan Kode -->
             <div class="join-room-bar">
-              <label for="mabar-code-input" class="join-room-label">Punya kode ruang?</label>
+              <label for="mabar-code-input" class="join-room-label">Punya kode ruang dari teman? Masukkan di sini.</label>
               <div class="mabar-join-row">
                 <input type="text" id="mabar-code-input" class="text-input" placeholder="Masukkan kode ruang" maxlength="8" />
-                <button type="button" id="btn-join-room" class="btn btn-outline">Gabung ruang</button>
+                <button type="button" id="btn-join-room" class="btn btn-outline">Gabung</button>
               </div>
             </div>
 
@@ -272,32 +301,23 @@
               </div>
 
               <div id="lobby-max-players-wrap" class="lobby-resize-row hidden">
-                <label for="lobby-max-players-input">Ubah batas pemain sebelum mulai:</label>
-                <input type="number" id="lobby-max-players-input" class="text-input player-num-input" min="2" step="1" value="2" />
+                <label for="lobby-max-players-input">Ubah batas pemain:</label>
+                <input type="number" id="lobby-max-players-input" class="text-input player-num-input" min="2" max="50" step="1" value="2" />
                 <button type="button" id="btn-update-max-players" class="btn btn-secondary btn-sm">Simpan</button>
               </div>
 
-              <p id="mabar-status-text" class="step-note" style="margin-bottom:10px;"></p>
-              <ul id="mabar-players-list" class="lb-list" style="margin-bottom:12px;"></ul>
-              <button type="button" id="btn-host-start-mabar" class="btn btn-primary btn-full">Mulai Game</button>
+              <div id="mabar-preparing" class="preparing-banner hidden" role="status" aria-live="polite">
+                Soal sedang disiapkan, tunggu sebentar ya...
+              </div>
 
-              <!-- Panel Moderator Anti-Curang di Lobby -->
+              <p id="mabar-status-text" class="step-note"></p>
+              <ul id="mabar-players-list" class="lb-list"></ul>
+              <button type="button" id="btn-host-start-mabar" class="btn btn-primary btn-full">Mulai Bermain</button>
+
+              <!-- Panel Moderator Anti-Curang di Lobby (Card-List) -->
               <div id="lobby-moderator-wrap" class="mod-panel-box hidden">
-                <div class="step-label" style="margin-bottom:8px;">Panel Moderator</div>
-                <div class="table-wrap">
-                  <table class="admin-table">
-                    <thead>
-                      <tr>
-                        <th>Peserta</th>
-                        <th>Progres</th>
-                        <th>Keluar tab</th>
-                        <th>Status</th>
-                        <th>Aksi</th>
-                      </tr>
-                    </thead>
-                    <tbody id="moderator-lobby-tbody"></tbody>
-                  </table>
-                </div>
+                <div class="step-label">Daftar Peserta &amp; Pengawasan</div>
+                <div id="moderator-lobby-tbody" class="moderator-card-list"></div>
               </div>
             </div>
           </div>
@@ -305,26 +325,13 @@
           <!-- Panggung Moderator Khusus (Jika Host memilih Hanya Mengawasi) -->
           <div id="moderator-live-stage" class="quiz-card hidden">
             <div class="mabar-header-row">
-              <h3 id="mod-live-title">Panel Moderator Live</h3>
+              <h3 id="mod-live-title">Panel Pengawasan Langsung</h3>
               <button type="button" id="btn-mod-exit" class="btn btn-danger-outline btn-sm">Tutup &amp; Keluar Ruang</button>
             </div>
             <p class="quiz-desc">
-              Pantau peringkat, progres stage, dan deteksi peserta yang meninggalkan halaman selama permainan berlangsung.
+              Pantau peringkat, progres level, dan aktivitas peserta secara langsung saat permainan berlangsung.
             </p>
-            <div class="table-wrap">
-              <table class="admin-table">
-                <thead>
-                  <tr>
-                    <th>Peserta</th>
-                    <th>Progres</th>
-                    <th>Keluar tab</th>
-                    <th>Status</th>
-                    <th>Aksi</th>
-                  </tr>
-                </thead>
-                <tbody id="moderator-live-tbody"></tbody>
-              </table>
-            </div>
+            <div id="moderator-live-tbody" class="moderator-card-list"></div>
           </div>
 
           <!-- Panggung Permainan Aktif + Papan Peringkat Live -->
@@ -333,14 +340,14 @@
               <div class="quiz-hud">
                 <div class="hud-group">
                   <strong id="game-world-title">Permainan</strong>
-                  <span class="hud-pill" id="hud-progress">Stage 1</span>
+                  <span class="hud-pill" id="hud-progress">Level 1</span>
                   <span class="hud-pill hidden" id="hud-timer">22 dtk</span>
                   <span class="hud-pill hidden" id="hud-mabar-players">Pemain: 1</span>
                 </div>
                 <div class="hud-group">
                   <span class="hud-pill hidden" id="hud-combo">Beruntun x2</span>
                   <span class="hud-pill" id="hud-score">Skor: 0</span>
-                  <button type="button" id="btn-quiz-mute" class="btn btn-outline btn-sm">Suara: Aktif</button>
+                  <button type="button" id="btn-quiz-mute" class="btn btn-outline btn-sm">Suara: Nyala</button>
                   <button type="button" id="btn-game-pause" class="btn btn-outline btn-sm">Jeda</button>
                   <button type="button" id="btn-game-exit" class="btn btn-danger-outline btn-sm">Keluar</button>
                 </div>
@@ -350,15 +357,15 @@
             </div>
 
             <aside id="live-leaderboard-panel" class="live-lb-card hidden">
-              <h4>Papan peringkat</h4>
+              <h4>Peringkat Saat Ini</h4>
               <ul id="live-leaderboard-list" class="lb-list"></ul>
             </aside>
           </div>
 
-          <!-- Layar Hasil -->
+          <!-- Layar Hasil & Podium -->
           <div id="quiz-result" class="quiz-card hidden">
-            <h3 id="result-rank" style="margin-bottom:4px;">Permainan selesai</h3>
-            <p id="result-score-big" style="font-size:1.1875rem;font-weight:700;color:var(--primary);margin-bottom:4px;">Skor akhir: 0</p>
+            <h3 id="result-rank">Permainan Selesai</h3>
+            <p id="result-score-big">Skor akhir: 0</p>
             <p id="result-summary" class="quiz-desc"></p>
 
             <div class="quiz-stats-row">
@@ -371,20 +378,26 @@
                 <strong id="result-wrong">0</strong>
               </div>
               <div class="stat-mini">
-                <span class="stat-label" id="result-extra-label">Progres</span>
+                <span class="stat-label" id="result-extra-label">Kemajuan</span>
                 <strong id="result-best-streak">-</strong>
               </div>
             </div>
 
-            <div id="result-leaderboard-wrap" class="hidden" style="margin-bottom:16px;">
-              <div class="section-subhead">Papan peringkat akhir</div>
+            <div id="result-leaderboard-wrap" class="hidden">
+              <div id="result-leaderboard-title" class="section-subhead">Peringkat Akhir</div>
+              <div id="result-podium" class="podium-grid"></div>
               <ul id="result-leaderboard-list" class="lb-list"></ul>
             </div>
 
             <div class="result-actions">
-              <button type="button" id="btn-retry-quiz" class="btn btn-primary">Main lagi</button>
-              <button type="button" id="btn-change-game" class="btn btn-secondary">Ganti game atau materi</button>
-              <button type="button" id="btn-back-to-chat" class="btn btn-outline">Kembali ke chat</button>
+              <button type="button" id="btn-retry-quiz" class="btn btn-primary">Main Lagi</button>
+              <button type="button" id="btn-change-game" class="btn btn-secondary">Ganti Permainan</button>
+              <button type="button" id="btn-back-to-chat" class="btn btn-ghost">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>
+                </svg>
+                <span>Kembali ke Obrolan</span>
+              </button>
             </div>
           </div>
         </div>
@@ -395,20 +408,20 @@
         <div class="copyright-container">
           <div class="copyright-card">
             <div class="copyright-header">
-              <h2>Hak cipta dan tim Lentera ID</h2>
+              <h2>Lentera ID</h2>
               <p class="quiz-desc">
-                Pilih kartu anggota di bawah ini untuk membuka profil GitHub masing-masing di tab baru.
+                Lentera ID adalah platform ruang belajar dan bermain yang dirancang untuk mendukung interaksi belajar mahasiswa. Proyek ini dikembangkan sebagai karya inovasi.
               </p>
             </div>
 
             <div class="campus-banner">
               <div class="campus-logo-box">
                 <span class="campus-logo-fallback">UMUS</span>
-                <img src="assets/img/logo-umus.png" alt="Logo Universitas Muhadi Setiabudi Brebes" onerror="this.style.display='none'" />
+                <img src="assets/img/logo-umus.png" alt="Logo Universitas Muhadi Setiabudi Brebes" data-hide-on-error />
               </div>
               <div class="campus-info">
                 <h3>Universitas Muhadi Setiabudi Brebes</h3>
-                <p>Karya mahasiswa Lentera ID</p>
+                <p>Karya tim mahasiswa Lentera ID</p>
               </div>
             </div>
 
@@ -416,7 +429,7 @@
               <a class="team-card" href="https://github.com/USERNAME-ISI-SENDIRI" target="_blank" rel="noopener noreferrer">
                 <div class="photo-avatar-wrap">
                   <span class="photo-fallback">AU</span>
-                  <img src="assets/img/dev-ulum.jpg" alt="Foto Ahmad Shohibul Ulum" onerror="this.style.display='none'" />
+                  <img src="assets/img/dev-ulum.jpg" alt="Foto Ahmad Shohibul Ulum" data-hide-on-error />
                 </div>
                 <div class="team-name">Ahmad Shohibul Ulum</div>
                 <div class="team-role">Pengembang</div>
@@ -425,7 +438,7 @@
               <a class="team-card" href="https://github.com/USERNAME-ISI-SENDIRI" target="_blank" rel="noopener noreferrer">
                 <div class="photo-avatar-wrap">
                   <span class="photo-fallback">MM</span>
-                  <img src="assets/img/dev-misal.jpg" alt="Foto Muhammad Mis'al Maulana" onerror="this.style.display='none'" />
+                  <img src="assets/img/dev-misal.jpg" alt="Foto Muhammad Mis'al Maulana" data-hide-on-error />
                 </div>
                 <div class="team-name">Muhammad Mis'al Maulana</div>
                 <div class="team-role">UI &amp; Ilustrasi</div>
@@ -434,23 +447,29 @@
               <a class="team-card" href="https://github.com/USERNAME-ISI-SENDIRI" target="_blank" rel="noopener noreferrer">
                 <div class="photo-avatar-wrap">
                   <span class="photo-fallback">MA</span>
-                  <img src="assets/img/dev-aziz.jpg" alt="Foto Muhammad Abdul Aziz" onerror="this.style.display='none'" />
+                  <img src="assets/img/dev-aziz.jpg" alt="Foto Muhammad Abdul Aziz" data-hide-on-error />
                 </div>
                 <div class="team-name">Muhammad Abdul Aziz</div>
-                <div class="team-role">Penulis</div>
+                <div class="team-role">Helper &amp; Penulis</div>
                 <div class="team-github-link">GitHub</div>
               </a>
             </div>
 
             <div class="copyright-notice-box">
-              <h4>Pernyataan hak cipta</h4>
-              <p>
-                Hak Cipta &copy; 2026 Ahmad Shohibul Ulum, Muhammad Mis'al Maulana, dan Muhammad Abdul Aziz. Seluruh hak dilindungi.
-              </p>
-            </div>
-            <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap;">
-              <a href="copyright.html" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">Buka halaman hak cipta</a>
-              <a href="admin.html" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Panel admin</a>
+              <div class="copyright-notice-head">
+                <h4>Pernyataan Hak Cipta</h4>
+                <span class="hud-pill">&copy; 2026</span>
+              </div>
+              <ul class="copyright-terms">
+                <li>
+                  <strong>Hak Cipta &copy; 2026 Lentera ID. Seluruh hak dilindungi.</strong>
+                  <span>Platform ini, termasuk kode, tampilan visual, gambar, dan karakter, adalah karya kekayaan intelektual tim pengembang.</span>
+                </li>
+                <li>
+                  <strong>Ketentuan penggunaan</strong>
+                  <span>Penggunaan untuk tujuan komersial atau penyebaran ulang tanpa izin tertulis dari tim pengembang dilarang.</span>
+                </li>
+              </ul>
             </div>
           </div>
         </div>
@@ -460,23 +479,55 @@
 
   <!-- Modal Profil & Ubah Nama Akun -->
   <div id="profile-modal" class="mission-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
-    <div class="mission-modal-card" style="max-width:420px;">
-      <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;">
-        <div class="avatar" id="profile-modal-avatar" style="width:48px;height:48px;font-size:1.1rem;">P</div>
-        <div style="min-width:0;flex:1;">
-          <h3 id="profile-modal-title" style="font-size:1.0625rem;">Profil Akun</h3>
-          <p id="profile-modal-email" style="font-size:0.8125rem;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">-</p>
+    <div class="mission-modal-card profile-modal-card">
+      <div class="profile-modal-head">
+        <div class="avatar profile-modal-avatar" id="profile-modal-avatar">P</div>
+        <div class="modal-meta-grow">
+          <h3 id="profile-modal-title">Profil Akun</h3>
+          <p id="profile-modal-email">-</p>
         </div>
       </div>
       <form id="profile-name-form">
         <div class="form-group">
-          <label for="profile-name-input">Nama tampilan (obrolan &amp; Arena Game)</label>
-          <input type="text" id="profile-name-input" class="text-input" placeholder="Masukkan nama akun" maxlength="24" required />
+          <label for="profile-name-input">Nama panggilan</label>
+          <input type="text" id="profile-name-input" class="text-input" placeholder="Tulis nama panggilanmu" minlength="2" maxlength="24" autocomplete="nickname" required />
         </div>
-        <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <div class="modal-actions-end">
           <button type="button" id="btn-cancel-profile" class="btn btn-outline btn-sm">Batal</button>
-          <button type="submit" id="btn-save-profile" class="btn btn-primary btn-sm">Simpan nama</button>
+          <button type="submit" class="btn btn-primary btn-sm">Simpan</button>
         </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Onboarding Profil (login pertama kali) -->
+  <div id="onboarding-profile-modal" class="mission-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="onboarding-title" aria-describedby="onboarding-desc">
+    <div class="mission-modal-card onboarding-card">
+      <div class="onboarding-head">
+        <span class="brand-icon">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/>
+          </svg>
+        </span>
+        <h3 id="onboarding-title">Selamat datang di Lentera ID!</h3>
+        <p id="onboarding-desc">Sebelum mulai, kenalan dulu yuk. Pilih nama panggilan dan karakter pertamamu.</p>
+      </div>
+
+      <form id="onboarding-form" novalidate>
+        <div class="form-group">
+          <label for="onboarding-name-input">Nama panggilan</label>
+          <input type="text" id="onboarding-name-input" class="text-input" placeholder="Contoh: Dina" minlength="2" maxlength="24" autocomplete="nickname" required aria-describedby="onboarding-name-hint onboarding-error" />
+          <small class="step-note">Wajib diisi, 2 sampai 24 karakter. Nama ini tampil di obrolan dan Arena Game.</small>
+        </div>
+
+        <fieldset class="onboarding-fieldset">
+          <legend>Karakter awal</legend>
+          <div id="onboarding-char-list" class="onboarding-char-grid" role="radiogroup" aria-label="Pilih karakter awal"></div>
+          <small class="step-note">Karakter lain bisa dibuka nanti dengan koin Lentera.</small>
+        </fieldset>
+
+        <p id="onboarding-error" class="error-text hidden" role="alert"></p>
+        <button type="submit" id="btn-onboarding-save" class="btn btn-primary btn-full">Simpan &amp; Mulai</button>
       </form>
     </div>
   </div>
@@ -486,20 +537,20 @@
     <div class="mission-modal-card hero-skill-modal-card">
       <div class="hero-skill-modal-head">
         <img id="hero-skill-avatar" class="hero-skill-modal-avatar" src="" alt="" />
-        <div style="min-width:0;flex:1;">
-          <h3 id="hero-skill-title" style="font-size:1.05rem;">Karakter</h3>
-          <span id="hero-skill-badge" class="hud-pill" style="display:inline-block;margin-top:4px;">Skill</span>
+        <div class="modal-meta-grow">
+          <h3 id="hero-skill-title">Karakter</h3>
+          <span id="hero-skill-badge" class="hud-pill">Keahlian Khusus</span>
         </div>
-        <button type="button" id="btn-close-hero-skill" class="icon-btn" aria-label="Tutup info skill">&times;</button>
+        <button type="button" id="btn-close-hero-skill" class="icon-btn" aria-label="Tutup jendela">&times;</button>
       </div>
       <div class="hero-skill-modal-body">
         <div class="hero-skill-meta-row">
           <strong id="hero-skill-name">-</strong>
-          <span class="step-note" style="margin:0;">Cooldown 15 detik (4 detik saat Bos Terakhir)</span>
+          <span id="hero-skill-cooldown" class="step-note">Jeda pemakaian 15 detik</span>
         </div>
         <p id="hero-skill-desc" class="hero-skill-modal-desc">-</p>
       </div>
-      <div style="display:flex;justify-content:flex-end;margin-top:14px;">
+      <div class="modal-actions-end modal-actions-spaced">
         <button type="button" id="btn-ok-hero-skill" class="btn btn-primary btn-sm">Tutup</button>
       </div>
     </div>
@@ -507,40 +558,29 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <!-- KaTeX (untuk rumus Kalkulus & Fisika Teknik; otomatis fallback ke teks biasa bila offline) -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
-
   <!-- Firebase Compat SDK (Auth, Firestore, Realtime Database) -->
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 
-  <!-- Konfigurasi, Teks, Tema, & Bank 8 Mata Kuliah -->
-  <script charset="UTF-8" src="js/strings.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/env.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/config.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/theme-and-team.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/content/indonesia.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/content/kalkulus.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/content/fisika.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/content/agama.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/content/logika.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/content/pemrograman.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/content/pancasila.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/content/inggris.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/content/index.js?v=5.0.0"></script>
+  <!-- Konfigurasi, Teks, Tema, & Bank Materi Bahasa Indonesia -->
+  <script charset="UTF-8" src="js/strings.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/env.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/config.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/theme-and-team.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/content/indonesia.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/content/index.js?v=5.2.0"></script>
 
-  <!-- Peladen, Firebase, Anti-Curang, 2 Game Utama, & Controller -->
-  <script charset="UTF-8" src="js/lentera-engine.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/firebase-bridge.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/anti-cheat.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/games/sprite-renderer.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/games/game-core.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/games/lentera-quiz.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/games/lentera-park.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/mabar-lobby.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/games/game-manager.js?v=5.0.0"></script>
-  <script charset="UTF-8" src="js/app.js?v=5.0.0"></script>
+  <!-- Peladen, Firebase, Anti-Curang, Game, & Controller -->
+  <script charset="UTF-8" src="js/lentera-engine.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/firebase-bridge.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/anti-cheat.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/games/sprite-renderer.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/games/game-core.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/games/lentera-quiz.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/mabar-lobby.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/games/game-manager.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/app.js?v=5.2.0"></script>
 </body>
 </html>

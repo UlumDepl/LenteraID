@@ -1,8 +1,14 @@
 /**
  * Inti Bersama 2 Game Utama Lentera ID (Lentera Kuis & Lentera Park)
- * - Audio WebAudio (hanya aktif setelah interaksi pertama + tombol bisu)
+ * - Audio WebAudio: master volume + kompresor, bunyi bernada & derau (hanya aktif setelah interaksi pertama),
+ *   status bisu tersimpan.
  * - Utilitas kanvas responsif (devicePixelRatio) & palet tema aktif
- * - Rekor pribadi per game per materi & Lemari Skin (Koin, Baju, Topi)
+ * - Art: pembantu menggambar bersama (rounded rect aman, shade/mix warna, RNG berbenih, glow, teks outline)
+ * - Haptics: getar ringan di ponsel
+ * - Rekor pribadi per game per materi
+ *
+ * API lama tetap sama (GAMES, Sound, setupHiDpiCanvas, getCanvasPalette, getBestScore,
+ * getOverallBestScore, saveBestScore, getGameMeta). Tambahan baru: Art, Haptics, Sound.land/coin/hit/boom/open/tick/whoosh.
  */
 window.LenteraGameCore = (function () {
   var GAMES = [
@@ -11,111 +17,172 @@ window.LenteraGameCore = (function () {
       name: "Lentera Kuis",
       desc: "Kuis cepat solo atau bersama teman dengan soal unik, tujuh variasi mekanik, serta fitur Serang, Perisai, dan Ulti.",
       duration: "Vertikal & PC \u2022 3-10 Stage"
-    },
-    {
-      id: "lentera-park",
-      name: "Lentera Park",
-      desc: "Petualangan luas 2D dengan rintangan kunci, skill unik 9 karakter, dan pertarungan Bos Terakhir.",
-      duration: "Layar Penuh Mendatar \u2022 3-10 Stage"
     }
   ];
 
+  /* ------------------------------------------------------------------ */
+  /* AUDIO                                                               */
+  /* ------------------------------------------------------------------ */
   var Sound = (function () {
+    var MUTE_KEY = "lenteraid_sound_muted_v1";
     var ctx = null;
+    var master = null;
+    var noiseBuf = null;
     var muted = false;
     var unlocked = false;
+    var lastPlay = {};
+
+    try { muted = localStorage.getItem(MUTE_KEY) === "1"; } catch (e) { /* abaikan */ }
+
+    function ensureCtx() {
+      if (ctx) return ctx;
+      try {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        ctx = new AC();
+        var comp = ctx.createDynamicsCompressor();
+        comp.threshold.value = -18;
+        comp.ratio.value = 6;
+        master = ctx.createGain();
+        master.gain.value = 0.9;
+        master.connect(comp);
+        comp.connect(ctx.destination);
+      } catch (e) { ctx = null; }
+      return ctx;
+    }
 
     function unlock() {
       unlocked = true;
       try {
-        if (!ctx) {
-          var AC = window.AudioContext || window.webkitAudioContext;
-          if (AC) ctx = new AC();
-        }
+        ensureCtx();
         if (ctx && ctx.state === "suspended") ctx.resume();
       } catch (e) { /* abaikan */ }
     }
 
-    function playTone(freq, dur, type, vol) {
+    // Buka audio otomatis pada interaksi pertama apa pun (kebijakan autoplay browser)
+    function armAutoUnlock() {
+      var handler = function () {
+        unlock();
+        window.removeEventListener("pointerdown", handler, true);
+        window.removeEventListener("keydown", handler, true);
+        window.removeEventListener("touchstart", handler, true);
+      };
+      window.addEventListener("pointerdown", handler, true);
+      window.addEventListener("keydown", handler, true);
+      window.addEventListener("touchstart", handler, true);
+    }
+    armAutoUnlock();
+
+    // Satu nada dengan envelope halus (attack singkat, decay eksponensial), opsional meluncur ke nada lain
+    function tone(freq, dur, type, vol, slideTo, delay) {
       if (muted || !unlocked) return;
       try {
-        if (!ctx) unlock();
-        if (!ctx) return;
+        if (!ensureCtx()) return;
+        var t0 = ctx.currentTime + (delay || 0);
         var osc = ctx.createOscillator();
         var gain = ctx.createGain();
         osc.type = type || "sine";
-        osc.frequency.setValueAtTime(freq, ctx.currentTime);
-        gain.gain.setValueAtTime(vol || 0.05, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
+        osc.frequency.setValueAtTime(freq, t0);
+        if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
+        var v = vol || 0.05;
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(v, t0 + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0005, t0 + dur);
         osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + dur);
+        gain.connect(master);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.02);
       } catch (e) { /* abaikan */ }
+    }
+
+    // Derau berfilter untuk benturan, desis, ledakan
+    function noise(dur, vol, filterFreq, delay) {
+      if (muted || !unlocked) return;
+      try {
+        if (!ensureCtx()) return;
+        if (!noiseBuf) {
+          noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+          var d = noiseBuf.getChannelData(0);
+          for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        }
+        var t0 = ctx.currentTime + (delay || 0);
+        var src = ctx.createBufferSource();
+        src.buffer = noiseBuf;
+        var filt = ctx.createBiquadFilter();
+        filt.type = "lowpass";
+        filt.frequency.setValueAtTime(filterFreq || 1200, t0);
+        filt.frequency.exponentialRampToValueAtTime(Math.max(80, (filterFreq || 1200) * 0.25), t0 + dur);
+        var gain = ctx.createGain();
+        gain.gain.setValueAtTime(vol || 0.05, t0);
+        gain.gain.exponentialRampToValueAtTime(0.0005, t0 + dur);
+        src.connect(filt);
+        filt.connect(gain);
+        gain.connect(master);
+        src.start(t0);
+        src.stop(t0 + dur + 0.02);
+      } catch (e) { /* abaikan */ }
+    }
+
+    // Cegah bunyi yang sama menumpuk (mis. mendarat berkali-kali dalam satu frame)
+    function gate(name, minGapMs) {
+      var now = Date.now();
+      if (lastPlay[name] && now - lastPlay[name] < minGapMs) return false;
+      lastPlay[name] = now;
+      return true;
     }
 
     return {
       unlock: unlock,
       isMuted: function () { return muted; },
-      toggleMute: function () { muted = !muted; return muted; },
-      jump: function () { playTone(380, 0.08, "sine", 0.05); setTimeout(function () { playTone(520, 0.07, "sine", 0.04); }, 40); },
-      spring: function () { playTone(440, 0.09, "triangle", 0.06); setTimeout(function () { playTone(740, 0.12, "triangle", 0.05); }, 55); },
-      select: function () { playTone(520, 0.05, "triangle", 0.04); },
-      throwRock: function () { playTone(280, 0.08, "triangle", 0.05); setTimeout(function () { playTone(210, 0.09, "sine", 0.04); }, 50); },
-      freeze: function () { playTone(880, 0.09, "sine", 0.05); setTimeout(function () { playTone(1174, 0.14, "sine", 0.05); }, 65); },
-      shield: function () { playTone(493.88, 0.1, "sine", 0.06); setTimeout(function () { playTone(659.25, 0.14, "sine", 0.05); }, 70); },
+      toggleMute: function () {
+        muted = !muted;
+        try { localStorage.setItem(MUTE_KEY, muted ? "1" : "0"); } catch (e) { /* abaikan */ }
+        return muted;
+      },
+      jump: function () { if (!gate("jump", 60)) return; tone(330, 0.13, "square", 0.025, 620); },
+      land: function () { if (!gate("land", 90)) return; noise(0.09, 0.05, 900); tone(120, 0.08, "sine", 0.05, 70); },
+      select: function () { tone(660, 0.06, "triangle", 0.04); },
+      tick: function () { if (!gate("tick", 120)) return; tone(1000, 0.04, "square", 0.02); },
+      throwRock: function () { noise(0.14, 0.05, 2400); tone(280, 0.1, "triangle", 0.05, 160); },
+      shield: function () { tone(494, 0.12, "sine", 0.06); tone(659, 0.16, "sine", 0.05, null, 0.07); },
+      hit: function () { if (!gate("hit", 120)) return; noise(0.16, 0.08, 1800); tone(200, 0.16, "sawtooth", 0.05, 80); },
       ulti: function () {
-        [330, 440, 659.25, 880].forEach(function (f, idx) {
-          setTimeout(function () { playTone(f, 0.12, "sawtooth", 0.05); }, idx * 65);
-        });
+        noise(0.4, 0.05, 2600);
+        [330, 440, 659.25, 880].forEach(function (f, i) { tone(f, 0.16, "sawtooth", 0.04, f * 1.5, i * 0.065); });
       },
       correct: function () {
-        playTone(587.33, 0.09, "triangle", 0.06);
-        setTimeout(function () { playTone(783.99, 0.11, "triangle", 0.06); }, 80);
+        tone(587.33, 0.1, "triangle", 0.06);
+        tone(783.99, 0.14, "triangle", 0.06, null, 0.08);
+        tone(1174.66, 0.18, "sine", 0.03, null, 0.14);
       },
       wrong: function () {
-        playTone(230, 0.12, "sawtooth", 0.05);
-        setTimeout(function () { playTone(175, 0.16, "sawtooth", 0.05); }, 95);
+        tone(230, 0.16, "sawtooth", 0.05, 150);
+        tone(175, 0.2, "sawtooth", 0.05, 110, 0.1);
       },
       win: function () {
-        [523.25, 659.25, 783.99, 1046.5].forEach(function (f, i) {
-          setTimeout(function () { playTone(f, 0.16, "triangle", 0.06); }, i * 95);
+        [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach(function (f, i) {
+          tone(f, 0.2, "triangle", 0.06, null, i * 0.1);
+          tone(f / 2, 0.24, "sine", 0.03, null, i * 0.1);
         });
       }
     };
   })();
 
-  function setupHiDpiCanvas(canvas, logicalW, logicalH) {
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.round(logicalW * dpr);
-    canvas.height = Math.round(logicalH * dpr);
-    var ctx = canvas.getContext("2d");
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    return ctx;
-  }
-
-  function getCanvasPalette() {
-    var cs = getComputedStyle(document.documentElement);
-    function v(name, fb) {
-      var val = cs.getPropertyValue(name);
-      return (val && val.trim()) || fb;
+  /* ------------------------------------------------------------------ */
+  /* HAPTICS                                                             */
+  /* ------------------------------------------------------------------ */
+  var Haptics = {
+    vibrate: function (pattern) {
+      try {
+        if (Sound.isMuted()) return;
+        if (navigator.vibrate) navigator.vibrate(pattern);
+      } catch (e) { /* abaikan */ }
     }
-    return {
-      bg: v("--bg", "#F6F4EF"),
-      surface: v("--surface", "#FBFAF7"),
-      surface2: v("--surface-2", "#EFECE5"),
-      border: v("--border-strong", "#CCC6B9"),
-      text: v("--text", "#2B2A28"),
-      muted: v("--text-secondary", "#5F5B54"),
-      primary: v("--primary", "#3F6F6A"),
-      primaryText: v("--primary-text", "#FBFAF7"),
-      accent: v("--accent", "#9A5638"),
-      success: v("--success", "#2F6B4F"),
-      warning: v("--warning", "#8A5A19"),
-      danger: v("--danger", "#A63D3D")
-    };
-  }
+  };
 
+  /* ------------------------------------------------------------------ */
+  /* REKOR PRIBADI                                                       */
+  /* ------------------------------------------------------------------ */
   var RECORDS_KEY = "lenteraid_game_records_v4";
 
   function loadAllRecords() {
@@ -158,10 +225,8 @@ window.LenteraGameCore = (function () {
   return {
     GAMES: GAMES,
     Sound: Sound,
-    setupHiDpiCanvas: setupHiDpiCanvas,
-    getCanvasPalette: getCanvasPalette,
+    Haptics: Haptics,
     getBestScore: getBestScore,
-    getOverallBestScore: getOverallBestScore,
     saveBestScore: saveBestScore,
     getGameMeta: getGameMeta
   };

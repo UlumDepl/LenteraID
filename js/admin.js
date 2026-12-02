@@ -9,8 +9,7 @@
   var FB = window.FirebaseBridge;
 
   var GAME_NAMES = {
-    "lentera-quiz": "Lentera Kuis",
-    "lentera-park": "Lentera Park"
+    "lentera-quiz": "Lentera Kuis"
   };
 
   var loginScreen = document.getElementById("admin-login-screen");

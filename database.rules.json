@@ -2,40 +2,14 @@
   "rules": {
     ".read": false,
     ".write": false,
+
     "quiz_events": {
       "$roomCode": {
         "$targetUid": {
           ".read": "auth != null && auth.uid == $targetUid",
           "$eventId": {
             ".write": "auth != null && (auth.uid == $targetUid || !data.exists())",
-            ".validate": "newData.hasChildren(['type', 'fromUid', 'fromName', 'createdAt'])"
-          }
-        }
-      }
-    },
-    "park_rooms": {
-      "$roomCode": {
-        ".read": "auth != null",
-        "teams": {
-          "$teamId": {
-            "players": {
-              "$uid": {
-                ".write": "auth != null && auth.uid == $uid"
-              }
-            },
-            "state": {
-              ".write": "auth != null"
-            },
-            "throws": {
-              "$throwId": {
-                ".write": "auth != null && (!newData.exists() || newData.child('fromUid').val() == auth.uid)"
-              }
-            },
-            "sabotage": {
-              "$sabId": {
-                ".write": "auth != null"
-              }
-            }
+            ".validate": "!newData.exists() || (newData.hasChildren(['type', 'fromUid', 'fromName', 'createdAt']) && newData.child('fromUid').val() == auth.uid && newData.child('type').isString() && newData.child('type').val().length <= 40 && newData.child('fromName').isString() && newData.child('fromName').val().length <= 40 && newData.child('createdAt').isNumber())"
           }
         }
       }
