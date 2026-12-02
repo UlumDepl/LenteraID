@@ -1429,7 +1429,17 @@
     },
     onKicked: function () {
       GAME_MGR.showSetupScreen();
+      switchView("quiz");
       showToast(STR.moderator.kickedNotice, "error");
+    },
+    onRoomClosed: function (message) {
+      GAME_MGR.showSetupScreen();
+      switchView("quiz");
+      showToast(message || "Room telah dibubarkan oleh moderator.", "info");
+    },
+    onLeftRoom: function () {
+      GAME_MGR.showSetupScreen();
+      switchView("quiz");
     },
     onGenerateQuestions: generateQuestionsHandler,
     onQuestionRecovery: setQuestionRecovery,

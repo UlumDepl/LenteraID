@@ -514,6 +514,16 @@ window.FirebaseBridge = (function () {
     if (!auth.currentUser || auth.currentUser.uid !== uid) throw new Error("Pemain hanya dapat keluar dari dokumennya sendiri.");
     var roomRef = db.collection("mabar_rooms").doc(roomCode);
     var playerRef = roomRef.collection("players").doc(uid);
+    var roomPreview = await roomRef.get();
+    if (!roomPreview.exists) return; // ruang sudah dibubarkan/dibatalkan: tidak ada yang perlu dihapus
+    var isRoomHost = roomPreview.data().hostUid === uid;
+    if (!isRoomHost) {
+      // Pemain biasa: cukup hapus dokumennya sendiri. Dokumen pemain yang sudah di-kick
+      // sengaja tidak boleh dihapus sendiri (lihat firestore.rules), jadi dilewati.
+      var mySnap = await playerRef.get();
+      if (mySnap.exists && mySnap.data().kicked !== true) await playerRef.delete();
+      return;
+    }
     var playersSnapshot = await roomRef.collection("players").get();
     await db.runTransaction(async function (tx) {
       var roomSnap = await tx.get(roomRef);
@@ -521,16 +531,49 @@ window.FirebaseBridge = (function () {
       var room = roomSnap.data();
       if (room.status === "finished") throw new Error("Hasil akhir sedang ditampilkan. Tunggu proses pembersihan ruang selesai.");
       var playerSnap = await tx.get(playerRef);
-      if (room.hostUid === uid) {
-        if (room.status !== "waiting") throw new Error("Host tidak dapat menutup room saat preparing atau playing. Selesaikan permainan terlebih dahulu.");
-        var remainingAfterLeave = playersSnapshot.size - (playerSnap.exists ? 1 : 0);
-        if (remainingAfterLeave > 0) throw new Error("Host tidak dapat keluar sebelum room selesai atau seluruh peserta meninggalkan ruang.");
-        if (playerSnap.exists) tx.delete(playerRef);
-        tx.delete(roomRef);
-      } else if (playerSnap.exists) {
-        tx.delete(playerRef);
-      }
+      if (room.status !== "waiting") throw new Error("Host tidak dapat menutup room saat preparing atau playing. Gunakan Bubarkan Room.");
+      var remainingAfterLeave = playersSnapshot.size - (playerSnap.exists ? 1 : 0);
+      if (remainingAfterLeave > 0) throw new Error("Host tidak dapat keluar sebelum seluruh peserta meninggalkan ruang. Gunakan Bubarkan Room.");
+      if (playerSnap.exists) tx.delete(playerRef);
+      tx.delete(roomRef);
     });
+  }
+
+  // Moderator/host mengeluarkan pemain. Dokumen pemain ditandai kicked:true (bukan dihapus)
+  // sehingga: (1) layar pemain target langsung tahu lewat listener, (2) ia tidak bisa join lagi.
+  async function kickPlayer(roomCode, targetUid) {
+    if (!init() || !roomCode || !targetUid) throw new Error("Data pemain yang akan dikeluarkan tidak valid.");
+    if (!auth.currentUser) throw new Error("Masuk dengan Google diperlukan.");
+    if (auth.currentUser.uid === targetUid) throw new Error("Kamu tidak dapat mengeluarkan dirimu sendiri.");
+    var roomRef = db.collection("mabar_rooms").doc(roomCode);
+    var roomSnap = await roomRef.get();
+    if (!roomSnap.exists) throw new Error("Ruang tidak ditemukan.");
+    var room = roomSnap.data();
+    if (room.hostUid !== auth.currentUser.uid) throw new Error("Hanya moderator/pembuat ruang yang dapat mengeluarkan pemain.");
+    if (room.hostUid === targetUid) throw new Error("Pembuat ruang tidak dapat dikeluarkan.");
+    if (room.status === "finished") throw new Error("Permainan sudah selesai.");
+    var playerRef = roomRef.collection("players").doc(targetUid);
+    var playerSnap = await playerRef.get();
+    if (!playerSnap.exists) throw new Error("Pemain sudah tidak berada di ruang ini.");
+    await playerRef.update({ kicked: true, updatedAt: Date.now() });
+    return true;
+  }
+
+  // Bubarkan/batalkan room: semua dokumen pemain + dokumen room dihapus dalam SATU batch atomik.
+  // Pemain lain mendeteksi dokumen room hilang lewat listener dan otomatis kembali ke menu.
+  async function disbandRoom(roomCode) {
+    if (!init() || !roomCode) throw new Error("Kode room tidak valid.");
+    if (!auth.currentUser) throw new Error("Masuk dengan Google diperlukan.");
+    var roomRef = db.collection("mabar_rooms").doc(roomCode);
+    var roomSnap = await roomRef.get();
+    if (!roomSnap.exists) return { alreadyRemoved: true };
+    if (roomSnap.data().hostUid !== auth.currentUser.uid) throw new Error("Hanya moderator/pembuat ruang yang dapat membubarkan room.");
+    var playersSnap = await roomRef.collection("players").get();
+    var batch = db.batch();
+    playersSnap.docs.forEach(function (doc) { batch.delete(doc.ref); });
+    batch.delete(roomRef);
+    await batch.commit();
+    return { deletedPlayers: playersSnap.size, deletedRoom: true };
   }
 
   async function cleanupFinishedRoom(roomCode) {
@@ -591,6 +634,63 @@ window.FirebaseBridge = (function () {
     };
     ref.on("child_added", handler);
     return function () { ref.off("child_added", handler); };
+  }
+
+  // === Presence Mabar (RTDB onDisconnect) ===
+  // Host menulis node presence yang otomatis dihapus server saat tab/browser mendadak tertutup.
+  // Pemain memantau node host; bila hilang melebihi masa tenggang, pemain keluar dengan aman.
+  var PRESENCE_GRACE_MS = 15000;
+
+  function startRoomPresence(roomCode, uid) {
+    if (!isRtdbReady() || !roomCode || !uid) return function () {};
+    var ref = rtdb.ref("mabar_presence/" + roomCode + "/" + uid);
+    var connRef = rtdb.ref(".info/connected");
+    var stopped = false;
+    var onConn = function (snap) {
+      if (stopped || snap.val() !== true) return;
+      ref.onDisconnect().remove().then(function () {
+        if (!stopped) return ref.set({ online: true, ts: firebase.database.ServerValue.TIMESTAMP });
+      }).catch(function () {});
+    };
+    connRef.on("value", onConn);
+    return function () {
+      if (stopped) return;
+      stopped = true;
+      connRef.off("value", onConn);
+      ref.onDisconnect().cancel().catch(function () {});
+      ref.remove().catch(function () {});
+    };
+  }
+
+  function watchHostPresence(roomCode, hostUid, onHostGone) {
+    if (!isRtdbReady() || !roomCode || !hostUid || typeof onHostGone !== "function") return function () {};
+    var ref = rtdb.ref("mabar_presence/" + roomCode + "/" + hostUid);
+    var connRef = rtdb.ref(".info/connected");
+    var seenOnline = false, hostOnline = false, connected = true, fired = false, stopped = false, timer = null;
+    function clearTimer() { if (timer) { clearTimeout(timer); timer = null; } }
+    function evaluate() {
+      if (stopped || fired) return;
+      if (hostOnline) { seenOnline = true; clearTimer(); return; }
+      // Hanya bertindak bila host pernah terlihat online dan koneksi pemain sendiri sehat.
+      if (seenOnline && connected && !timer) {
+        timer = setTimeout(function () {
+          timer = null;
+          if (stopped || fired || hostOnline || !connected) return;
+          fired = true;
+          onHostGone();
+        }, PRESENCE_GRACE_MS);
+      }
+    }
+    var onHost = function (snap) { var v = snap.val(); hostOnline = Boolean(v && v.online === true); evaluate(); };
+    var onConn = function (snap) { connected = snap.val() === true; if (!connected) clearTimer(); else evaluate(); };
+    ref.on("value", onHost, function () {});
+    connRef.on("value", onConn);
+    return function () {
+      stopped = true;
+      clearTimer();
+      ref.off("value", onHost);
+      connRef.off("value", onConn);
+    };
   }
 
   // === Admin Helpers ===
@@ -684,8 +784,12 @@ window.FirebaseBridge = (function () {
     updateRoomState: updateRoomState,
     updatePlayerDoc: updatePlayerDoc,
     leaveRoom: leaveRoom,
+    kickPlayer: kickPlayer,
+    disbandRoom: disbandRoom,
     cleanupFinishedRoom: cleanupFinishedRoom,
     subscribeRoom: subscribeRoom,
+    startRoomPresence: startRoomPresence,
+    watchHostPresence: watchHostPresence,
     sendQuizEvent: sendQuizEvent,
     subscribeQuizEvents: subscribeQuizEvents,
     subscribeAllUsers: subscribeAllUsers,

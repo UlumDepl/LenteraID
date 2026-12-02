@@ -37,6 +37,6 @@ window.LENTERA_STRINGS = {
   },
 
   moderator: {
-    kickedNotice: "Anda dikeluarkan dari ruang Arena Game oleh Moderator."
+    kickedNotice: "Kamu dikeluarkan dari ruangan oleh moderator."
   }
 };

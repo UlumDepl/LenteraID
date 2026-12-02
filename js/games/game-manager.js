@@ -996,6 +996,30 @@ window.LenteraGameManager = (function () {
     }
   }
 
+  // Tombol Keluar/Bubarkan di HUD: untuk mabar keluar dari ROOM (bukan sekadar menutup layar).
+  function syncRoomButtons() {
+    var mabar = window.LenteraMabar;
+    var inRoom = Boolean(mabar && mabar.isInRoom && mabar.isInRoom());
+    var host = Boolean(inRoom && mabar.isHost && mabar.isHost());
+    var disbandBtn = document.getElementById("btn-game-disband");
+    if (elExitBtn) {
+      elExitBtn.classList.toggle("hidden", host);
+      elExitBtn.textContent = inRoom ? "Keluar Ruangan" : "Keluar";
+    }
+    if (disbandBtn) disbandBtn.classList.toggle("hidden", !host);
+  }
+
+  function exitRoomOrSetup() {
+    var mabar = window.LenteraMabar;
+    if (mabar && mabar.isInRoom && mabar.isInRoom() && mabar.leaveRoomToArena) {
+      mabar.leaveRoomToArena().catch(function (err) {
+        if (callbacks.onNotify) callbacks.onNotify((err && err.message) || "Gagal keluar dari ruangan.", "error");
+      });
+      return;
+    }
+    showSetupScreen();
+  }
+
   function launchGame(opts) {
     stopActiveGame();
     CORE.Sound.unlock();
@@ -1017,6 +1041,13 @@ window.LenteraGameManager = (function () {
     elModStage.classList.add("hidden");
     elResult.classList.add("hidden");
     elStage.classList.remove("hidden");
+    syncRoomButtons();
+    if (!opts.isMabar) {
+      ["hud-mabar-players", "live-leaderboard-panel", "result-leaderboard-wrap"].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.classList.add("hidden");
+      });
+    }
 
     if (elPauseBtn) elPauseBtn.textContent = "Jeda";
     if (elMuteBtn) elMuteBtn.textContent = CORE.Sound.isMuted() ? "Suara: Bisu" : "Suara: Aktif";
@@ -1045,7 +1076,7 @@ window.LenteraGameManager = (function () {
           return { saved: false, error: scoreError };
         });
       },
-      onExit: showSetupScreen,
+      onExit: exitRoomOrSetup,
       onFinish: function (summary) {
         showResult(summary, gameId, subjectId);
       }
@@ -1220,6 +1251,7 @@ window.LenteraGameManager = (function () {
     elModStage.classList.add("hidden");
     elResult.classList.add("hidden");
     elSetup.classList.remove("hidden");
+    syncRoomButtons();
     if (window.LenteraMabar) window.LenteraMabar.resetLaunchFlag();
     refreshPersonalBestBadge();
     renderCharacters(true);
@@ -1336,13 +1368,20 @@ window.LenteraGameManager = (function () {
         elPauseBtn.textContent = paused ? "Lanjut" : "Jeda";
       });
     }
-    if (elExitBtn) elExitBtn.addEventListener("click", showSetupScreen);
+    if (elExitBtn) elExitBtn.addEventListener("click", exitRoomOrSetup);
+    var disbandBtn = document.getElementById("btn-game-disband");
+    if (disbandBtn) {
+      disbandBtn.addEventListener("click", function () {
+        if (window.LenteraMabar && window.LenteraMabar.disbandMabarRoom) window.LenteraMabar.disbandMabarRoom();
+      });
+    }
 
     var modExitBtn = document.getElementById("btn-mod-exit");
     if (modExitBtn) {
-      modExitBtn.addEventListener("click", async function () {
-        if (window.LenteraMabar) await window.LenteraMabar.leaveMabarRoom();
-        showSetupScreen();
+      modExitBtn.addEventListener("click", function () {
+        // Panel moderator: tombol ini membubarkan room (dengan konfirmasi); UI kembali via callback onLeftRoom.
+        if (window.LenteraMabar && window.LenteraMabar.disbandMabarRoom) window.LenteraMabar.disbandMabarRoom();
+        else showSetupScreen();
       });
     }
 
@@ -1352,17 +1391,23 @@ window.LenteraGameManager = (function () {
         if (lastLaunchOpts && !(window.LenteraMabar && window.LenteraMabar.isInRoom())) {
           launchGame(Object.assign({}, lastLaunchOpts, { seed: String(Date.now()) }));
         } else {
-          showSetupScreen();
+          exitRoomOrSetup();
         }
       });
     }
 
     var btnChange = document.getElementById("btn-change-game");
-    if (btnChange) btnChange.addEventListener("click", showSetupScreen);
+    if (btnChange) btnChange.addEventListener("click", exitRoomOrSetup);
 
     var btnBackChat = document.getElementById("btn-back-to-chat");
     if (btnBackChat) {
-      btnBackChat.addEventListener("click", function () {
+      btnBackChat.addEventListener("click", async function () {
+        var mabar = window.LenteraMabar;
+        if (mabar && mabar.isInRoom && mabar.isInRoom() && mabar.leaveRoomToArena) {
+          var left = false;
+          try { left = await mabar.leaveRoomToArena(); } catch (err) { left = false; }
+          if (!left) return;
+        }
         stopActiveGame();
         if (callbacks.onBackToChat) callbacks.onBackToChat();
       });

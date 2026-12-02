@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://cdnjs.cloudflare.com https://apis.google.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; img-src 'self' data: https:; font-src 'self' https://cdnjs.cloudflare.com data:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.cloudfunctions.net https://*.workers.dev https://generativelanguage.googleapis.com https://aiplatform.googleapis.com; frame-src https://*.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'self';" />
   <title>Lentera ID — Ruang Belajar Bahasa Indonesia</title>
-  <link rel="stylesheet" href="css/style.css?v=5.2.0" />
+  <link rel="stylesheet" href="css/style.css?v=5.3.1" />
 </head>
 <body>
   <!-- Halaman Masuk (Khusus Google) -->
@@ -297,7 +297,12 @@
                   <button type="button" id="btn-copy-room-code" class="btn btn-outline btn-sm">Salin kode</button>
                   <span class="hud-pill" id="mabar-player-count">1 / 2 pemain</span>
                 </div>
-                <button type="button" id="btn-leave-room" class="btn btn-danger-outline btn-sm">Keluar ruang</button>
+                <button type="button" id="btn-leave-room" class="btn btn-danger-outline btn-sm">Keluar Ruangan</button>
+              </div>
+
+              <div id="host-room-controls" class="room-control-row hidden">
+                <button type="button" id="btn-cancel-room" class="btn btn-outline btn-sm">Batalkan Room</button>
+                <button type="button" id="btn-disband-room" class="btn btn-danger-outline btn-sm">Bubarkan Room</button>
               </div>
 
               <div id="lobby-max-players-wrap" class="lobby-resize-row hidden">
@@ -326,7 +331,7 @@
           <div id="moderator-live-stage" class="quiz-card hidden">
             <div class="mabar-header-row">
               <h3 id="mod-live-title">Panel Pengawasan Langsung</h3>
-              <button type="button" id="btn-mod-exit" class="btn btn-danger-outline btn-sm">Tutup &amp; Keluar Ruang</button>
+              <button type="button" id="btn-mod-exit" class="btn btn-danger-outline btn-sm">Bubarkan Room</button>
             </div>
             <p class="quiz-desc">
               Pantau peringkat, progres level, dan aktivitas peserta secara langsung saat permainan berlangsung.
@@ -350,6 +355,7 @@
                   <button type="button" id="btn-quiz-mute" class="btn btn-outline btn-sm">Suara: Nyala</button>
                   <button type="button" id="btn-game-pause" class="btn btn-outline btn-sm">Jeda</button>
                   <button type="button" id="btn-game-exit" class="btn btn-danger-outline btn-sm">Keluar</button>
+                  <button type="button" id="btn-game-disband" class="btn btn-danger-outline btn-sm hidden">Bubarkan Room</button>
                 </div>
               </div>
 
@@ -533,6 +539,17 @@
   </div>
 
   <!-- Modal Overlay Info Skill Karakter -->
+  <div id="room-confirm-modal" class="mission-modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="room-confirm-title" aria-describedby="room-confirm-message">
+    <div class="mission-modal-card room-confirm-card">
+      <h3 id="room-confirm-title">Konfirmasi</h3>
+      <p id="room-confirm-message" class="room-confirm-message"></p>
+      <div class="modal-actions-end modal-actions-spaced">
+        <button type="button" id="btn-room-confirm-cancel" class="btn btn-outline btn-sm">Batal</button>
+        <button type="button" id="btn-room-confirm-ok" class="btn btn-danger-outline btn-sm">Ya</button>
+      </div>
+    </div>
+  </div>
+
   <div id="hero-skill-modal" class="mission-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="hero-skill-title">
     <div class="mission-modal-card hero-skill-modal-card">
       <div class="hero-skill-modal-head">
@@ -565,22 +582,22 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 
   <!-- Konfigurasi, Teks, Tema, & Bank Materi Bahasa Indonesia -->
-  <script charset="UTF-8" src="js/strings.js?v=5.2.0"></script>
-  <script charset="UTF-8" src="js/env.js?v=5.2.0"></script>
-  <script charset="UTF-8" src="js/config.js?v=5.2.0"></script>
-  <script charset="UTF-8" src="js/theme-and-team.js?v=5.2.0"></script>
-  <script charset="UTF-8" src="js/content/indonesia.js?v=5.2.0"></script>
-  <script charset="UTF-8" src="js/content/index.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/strings.js?v=5.3.1"></script>
+  <script charset="UTF-8" src="js/env.js?v=5.3.1"></script>
+  <script charset="UTF-8" src="js/config.js?v=5.3.1"></script>
+  <script charset="UTF-8" src="js/theme-and-team.js?v=5.3.1"></script>
+  <script charset="UTF-8" src="js/content/indonesia.js?v=5.3.1"></script>
+  <script charset="UTF-8" src="js/content/index.js?v=5.3.1"></script>
 
   <!-- Peladen, Firebase, Anti-Curang, Game, & Controller -->
-  <script charset="UTF-8" src="js/lentera-engine.js?v=5.2.0"></script>
-  <script charset="UTF-8" src="js/firebase-bridge.js?v=5.2.0"></script>
-  <script charset="UTF-8" src="js/anti-cheat.js?v=5.2.0"></script>
-  <script charset="UTF-8" src="js/games/sprite-renderer.js?v=5.2.0"></script>
-  <script charset="UTF-8" src="js/games/game-core.js?v=5.2.0"></script>
-  <script charset="UTF-8" src="js/games/lentera-quiz.js?v=5.2.0"></script>
-  <script charset="UTF-8" src="js/mabar-lobby.js?v=5.2.0"></script>
-  <script charset="UTF-8" src="js/games/game-manager.js?v=5.2.0"></script>
-  <script charset="UTF-8" src="js/app.js?v=5.2.0"></script>
+  <script charset="UTF-8" src="js/lentera-engine.js?v=5.3.1"></script>
+  <script charset="UTF-8" src="js/firebase-bridge.js?v=5.3.1"></script>
+  <script charset="UTF-8" src="js/anti-cheat.js?v=5.3.1"></script>
+  <script charset="UTF-8" src="js/games/sprite-renderer.js?v=5.3.1"></script>
+  <script charset="UTF-8" src="js/games/game-core.js?v=5.3.1"></script>
+  <script charset="UTF-8" src="js/games/lentera-quiz.js?v=5.3.1"></script>
+  <script charset="UTF-8" src="js/mabar-lobby.js?v=5.3.1"></script>
+  <script charset="UTF-8" src="js/games/game-manager.js?v=5.3.1"></script>
+  <script charset="UTF-8" src="js/app.js?v=5.3.1"></script>
 </body>
 </html>

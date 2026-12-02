@@ -20,6 +20,12 @@ window.LenteraMabar = (function () {
   var cleanupTimer = null;
   var cleanupAttempts = 0;
   var finishTransitionBusy = false;
+  var roomSession = 0;        // naik setiap state room di-reset; dipakai membatalkan async yang sudah usang
+  var localClosing = false;   // true saat host sendiri sedang membubarkan/membatalkan room
+  var kickBusy = {};
+  var stopPresence = null;
+  var stopHostWatch = null;
+  var confirmResolve = null;
 
   var callbacks = {
     onStartSharedGame: null,
@@ -27,6 +33,8 @@ window.LenteraMabar = (function () {
     onShowRoomResults: null,
     onGenerateQuestions: null,
     onKicked: null,
+    onRoomClosed: null,
+    onLeftRoom: null,
     onNotify: null,
     getGameSetupParams: null
   };
@@ -38,6 +46,8 @@ window.LenteraMabar = (function () {
   var elLiveLeaderboardPanel, elLiveLeaderboardList, elResultLeaderboardWrap, elResultLeaderboardList;
   var elModTableBody, elModLiveTbody;
   var elPreparing;
+  var elHostControls, elCancelRoomBtn, elDisbandRoomBtn;
+  var elConfirmModal, elConfirmTitle, elConfirmMessage, elConfirmOk, elConfirmCancel;
 
   function getLimitMax() { return (CFG && CFG.MAX_PLAYERS_LIMIT) || 50; }
 
@@ -300,6 +310,33 @@ window.LenteraMabar = (function () {
     });
   }
 
+  // Dialog konfirmasi singkat (memakai modal #room-confirm-modal; jatuh ke window.confirm bila tidak ada).
+  function closeConfirm(result) {
+    if (elConfirmModal) elConfirmModal.classList.add("hidden");
+    var resolver = confirmResolve;
+    confirmResolve = null;
+    if (resolver) resolver(Boolean(result));
+  }
+
+  function askConfirm(message, title, okLabel) {
+    if (!elConfirmModal || !elConfirmOk || !elConfirmCancel) {
+      return Promise.resolve(typeof window.confirm === "function" ? window.confirm(message) : true);
+    }
+    if (confirmResolve) closeConfirm(false);
+    if (elConfirmTitle) elConfirmTitle.textContent = title || "Konfirmasi";
+    if (elConfirmMessage) elConfirmMessage.textContent = message || "";
+    elConfirmOk.textContent = okLabel || "Ya";
+    elConfirmModal.classList.remove("hidden");
+    try { elConfirmCancel.focus(); } catch (e) { /* abaikan */ }
+    return new Promise(function (resolve) { confirmResolve = resolve; });
+  }
+
+  function countOtherParticipants() {
+    return activePlayers.filter(function (player) {
+      return !player.kicked && currentUser && player.uid !== currentUser.uid;
+    }).length;
+  }
+
   function renderModeratorTableInto(container) {
     if (!container || !isHost) return;
     container.textContent = "";
@@ -330,7 +367,23 @@ window.LenteraMabar = (function () {
       badge.className = "badge moderator-player-status " + (status.level === "suspect" ? "badge-blocked" : (status.level === "watch" ? "badge-anomaly" : "badge-ok"));
       badge.textContent = status.label + " · " + (Number(player.cheatCount) || 0) + " pelanggaran · " + (Number(player.awaySeconds) || 0) + " dtk";
       card.appendChild(main);
-      card.appendChild(badge);
+      var actions = document.createElement("div");
+      actions.className = "moderator-player-actions";
+      actions.appendChild(badge);
+      var canKick = isHost && currentUser && player.uid && player.uid !== currentUser.uid &&
+        !(activeRoomData && (player.uid === activeRoomData.hostUid || activeRoomData.status === "finished"));
+      if (canKick) {
+        var kickBtn = document.createElement("button");
+        kickBtn.type = "button";
+        kickBtn.className = "btn btn-danger-outline btn-sm moderator-kick-btn";
+        kickBtn.setAttribute("data-kick-uid", player.uid);
+        kickBtn.setAttribute("data-kick-name", player.name || "Pemain");
+        kickBtn.setAttribute("aria-label", "Keluarkan " + (player.name || "Pemain") + " dari ruangan");
+        kickBtn.textContent = "Keluarkan";
+        if (kickBusy[player.uid]) kickBtn.disabled = true;
+        actions.appendChild(kickBtn);
+      }
+      card.appendChild(actions);
       container.appendChild(card);
     });
   }
@@ -342,6 +395,10 @@ window.LenteraMabar = (function () {
 
     if (!inRoom) {
       if (elLiveLeaderboardPanel) elLiveLeaderboardPanel.classList.add("hidden");
+      if (elResultLeaderboardWrap) elResultLeaderboardWrap.classList.add("hidden");
+      var podiumEl = document.getElementById("result-podium");
+      if (podiumEl) podiumEl.textContent = "";
+      if (elResultLeaderboardList) elResultLeaderboardList.textContent = "";
       return;
     }
 
@@ -351,6 +408,12 @@ window.LenteraMabar = (function () {
     elRoomCodeBadge.textContent = activeRoomCode;
     elPlayerCountBadge.textContent = curActive.length + " / " + roomMax + " pemain";
     elHostStartBtn.classList.toggle("hidden", !isHost);
+    if (elLeaveRoomBtn) elLeaveRoomBtn.classList.toggle("hidden", isHost);
+    if (elHostControls) elHostControls.classList.toggle("hidden", !isHost);
+    if (elCancelRoomBtn) {
+      var preGame = !activeRoomData || activeRoomData.status === "waiting" || activeRoomData.status === "preparing";
+      elCancelRoomBtn.classList.toggle("hidden", !preGame);
+    }
 
     var modWrap = document.getElementById("lobby-moderator-wrap");
     if (modWrap) modWrap.classList.toggle("hidden", !isHost);
@@ -407,8 +470,17 @@ window.LenteraMabar = (function () {
 
   function handleRoomUpdate(room) {
     if (!room) {
+      if (localClosing) return; // host sendiri yang menutup; alurnya ditangani disbandMabarRoom
+      var prevStatus = activeRoomData && activeRoomData.status;
+      var wasHost = isHost;
       resetRoomState();
-      if (callbacks.onNotify) callbacks.onNotify("Ruang Arena Game telah ditutup.", "info");
+      if (prevStatus === "finished" || wasHost) {
+        if (callbacks.onNotify) callbacks.onNotify("Ruang Arena Game telah ditutup.", "info");
+        return;
+      }
+      var closedMsg = prevStatus === "playing" ? "Room telah dibubarkan oleh moderator." : "Room dibatalkan oleh moderator.";
+      if (typeof callbacks.onRoomClosed === "function") callbacks.onRoomClosed(closedMsg);
+      else if (callbacks.onNotify) callbacks.onNotify(closedMsg, "info");
       return;
     }
     if (room.subject !== "indonesia") {
@@ -505,6 +577,10 @@ window.LenteraMabar = (function () {
       if (callbacks.onNotify) callbacks.onNotify("Masuk dengan Google diperlukan untuk membuat ruang.", "error");
       return false;
     }
+    if (activeRoomCode) {
+      if (callbacks.onNotify) callbacks.onNotify("Kamu masih berada di ruang " + activeRoomCode + ". Keluar dari ruang itu dulu sebelum membuat ruang baru.", "info");
+      return false;
+    }
     var setup = setupOverride || (typeof callbacks.getGameSetupParams === "function" ? callbacks.getGameSetupParams() : {});
     var gameType = "lentera-quiz";
     var teamMode = setup.teamMode === "duo" ? "duo" : (setup.teamMode === "squad" ? "squad" : "");
@@ -538,6 +614,7 @@ window.LenteraMabar = (function () {
         activeRoomCode = candidate;
         isHost = true;
         activeRoomData = Object.assign({}, roomData, { code: candidate, hostUid: currentUser.uid });
+        stopPresence = FB.startRoomPresence(candidate, currentUser.uid);
         unsubRoom = FB.subscribeRoom(candidate, handleRoomUpdate, handlePlayersUpdate, function (error) {
           if (callbacks.onNotify) callbacks.onNotify("Sinkronisasi ruang gagal: " + error.message, "error");
         });
@@ -560,6 +637,10 @@ window.LenteraMabar = (function () {
       if (callbacks.onNotify) callbacks.onNotify("Masuk dengan Google diperlukan untuk bergabung ke ruang.", "error");
       return;
     }
+    if (activeRoomCode) {
+      if (callbacks.onNotify) callbacks.onNotify("Kamu masih berada di ruang " + activeRoomCode + ". Keluar dari ruang itu dulu sebelum bergabung ke ruang lain.", "info");
+      return;
+    }
     var username = getPlayerUsername();
     var code = (elRoomCodeInput.value || "").trim().toUpperCase();
     if (code.length < 4) {
@@ -580,6 +661,7 @@ window.LenteraMabar = (function () {
       activeRoomCode = code;
       isHost = cloudRoom.hostUid === currentUser.uid;
       unsubRoom = FB.subscribeRoom(code, handleRoomUpdate, handlePlayersUpdate);
+      if (!isHost) stopHostWatch = FB.watchHostPresence(code, cloudRoom.hostUid, function () { handleHostDisconnected(code); });
       if (callbacks.onNotify) callbacks.onNotify("Berhasil bergabung ke ruang " + code + ".", "success");
     } catch (err) {
       var em2 = String((err && err.message) || ""); if (/permission/i.test(em2)) em2 = "Izin Firestore belum aktif di proyek lentera-id. Salin isi berkas firestore.rules ke Firebase Console -> Firestore -> Rules lalu Publish."; if (callbacks.onNotify) callbacks.onNotify(em2 || "Kode ruang tidak ditemukan.", "error");
@@ -623,6 +705,7 @@ window.LenteraMabar = (function () {
     var questionsPerStage = Math.max(1, Math.min(10, Number(room.questionsPerStage || setup.questionsPerStage) || 10));
     var totalQuestions = stageCount * questionsPerStage;
     roomStartBusy = true;
+    var startSession = roomSession;
     if (elHostStartBtn) { elHostStartBtn.disabled = true; elHostStartBtn.textContent = "Menyiapkan permainan..."; }
     if (elPreparing) { elPreparing.classList.remove("hidden"); elPreparing.textContent = "AI sedang menyiapkan soal..."; }
     try {
@@ -632,6 +715,7 @@ window.LenteraMabar = (function () {
       }
       await generateAndStartRoom(false);
     } catch (error) {
+      if (startSession !== roomSession) return; // room sudah dibatalkan/dibubarkan: abaikan
       if (elPreparing) elPreparing.textContent = "Persiapan soal belum berhasil. Coba lagi atau gunakan bank soal lokal.";
       if (callbacks.onNotify) callbacks.onNotify("Gagal menyiapkan soal: " + (error.message || "kesalahan generator"), "error");
       if (callbacks.onQuestionRecovery) callbacks.onQuestionRecovery({
@@ -649,8 +733,13 @@ window.LenteraMabar = (function () {
         }
       });
     } finally {
-      roomStartBusy = false;
-      if (elHostStartBtn) { elHostStartBtn.disabled = false; elHostStartBtn.textContent = "Coba mulai lagi"; }
+      if (startSession === roomSession) {
+        roomStartBusy = false;
+        if (elHostStartBtn) { elHostStartBtn.disabled = false; elHostStartBtn.textContent = "Coba mulai lagi"; }
+      } else if (elHostStartBtn) {
+        elHostStartBtn.disabled = false;
+        elHostStartBtn.textContent = "Mulai Bermain";
+      }
     }
 
     async function generateAndStartRoom(useFallback) {
@@ -674,6 +763,7 @@ window.LenteraMabar = (function () {
         seenPrompts[key] = true;
         return valid;
       });
+      if (startSession !== roomSession || !activeRoomCode) return; // room ditutup selagi soal disiapkan
       var seed = activeRoomCode + "-" + Date.now();
       await FB.updateRoomState(activeRoomCode, { missionData: aiItems, seed: seed });
       await FB.updateRoomState(activeRoomCode, { status: "playing", startedAt: Date.now() });
@@ -689,13 +779,18 @@ window.LenteraMabar = (function () {
 
 
   function resetRoomState() {
+    roomSession += 1;
     cleanupSubscription();
     if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
     cleanupScheduled = false;
     cleanupAttempts = 0;
     finishTransitionBusy = false;
     roomStartBusy = false;
+    localClosing = false;
+    kickBusy = {};
+    if (confirmResolve) closeConfirm(false);
     if (elPreparing) elPreparing.classList.add("hidden");
+    if (elHostStartBtn) { elHostStartBtn.disabled = false; elHostStartBtn.textContent = "Mulai Bermain"; }
     if (callbacks.onQuestionRecovery) callbacks.onQuestionRecovery(null);
     activeRoomCode = null;
     activeRoomData = null;
@@ -705,14 +800,138 @@ window.LenteraMabar = (function () {
     renderLobbyUI();
   }
 
+  function notifyError(error, fallback) {
+    var message = String((error && error.message) || fallback || "Terjadi kesalahan.");
+    if (/permission/i.test(message)) message = "Izin Firestore menolak aksi ini. Pastikan firestore.rules terbaru sudah dipublikasikan.";
+    if (callbacks.onNotify) callbacks.onNotify(message, "error");
+  }
+
+  // Moderator/host mengeluarkan pemain lain (dipanggil lewat event delegation pada daftar moderator).
+  async function kickPlayer(targetUid, targetName) {
+    if (!isHost || !activeRoomCode || !currentUser) {
+      if (callbacks.onNotify) callbacks.onNotify("Hanya moderator/pembuat ruang yang dapat mengeluarkan pemain.", "error");
+      return false;
+    }
+    if (!targetUid || targetUid === currentUser.uid) {
+      if (callbacks.onNotify) callbacks.onNotify("Kamu tidak dapat mengeluarkan dirimu sendiri.", "error");
+      return false;
+    }
+    if (activeRoomData && targetUid === activeRoomData.hostUid) return false;
+    if (activeRoomData && activeRoomData.status === "finished") return false;
+    if (kickBusy[targetUid]) return false;
+    var code = activeRoomCode;
+    var session = roomSession;
+    var displayName = targetName || "Pemain";
+    var ok = await askConfirm("Keluarkan \"" + displayName + "\" dari ruangan? Pemain ini tidak dapat bergabung kembali ke ruang ini.", "Keluarkan pemain", "Keluarkan");
+    if (!ok || session !== roomSession || activeRoomCode !== code) return false;
+    kickBusy[targetUid] = true;
+    renderLobbyUI();
+    try {
+      await FB.kickPlayer(code, targetUid);
+      if (session === roomSession && callbacks.onNotify) callbacks.onNotify(displayName + " dikeluarkan dari ruangan.", "success");
+      return true;
+    } catch (err) {
+      notifyError(err, "Gagal mengeluarkan pemain.");
+      return false;
+    } finally {
+      if (session === roomSession) { delete kickBusy[targetUid]; renderLobbyUI(); }
+    }
+  }
+
+  // Host: batalkan (sebelum game) atau bubarkan (kapan pun) room. Semua pemain otomatis dikembalikan ke menu.
+  async function disbandMabarRoom(opts) {
+    opts = opts || {};
+    if (!isHost || !activeRoomCode || !currentUser) {
+      if (callbacks.onNotify) callbacks.onNotify("Hanya moderator/pembuat ruang yang dapat membubarkan room.", "error");
+      return false;
+    }
+    if (localClosing) return false;
+    var code = activeRoomCode;
+    var session = roomSession;
+    var others = countOtherParticipants();
+    if (!opts.skipConfirm && (opts.cancelMode ? others > 0 : true)) {
+      var message = opts.cancelMode
+        ? "Batalkan room ini? " + others + " pemain yang sudah masuk akan dikembalikan ke menu Arena Games."
+        : "Bubarkan room ini? Permainan dihentikan dan semua pemain dikembalikan ke menu Arena Games.";
+      var ok = await askConfirm(message, opts.cancelMode ? "Batalkan Room" : "Bubarkan Room", opts.cancelMode ? "Batalkan Room" : "Bubarkan Room");
+      if (!ok || session !== roomSession || activeRoomCode !== code) return false;
+    }
+    localClosing = true; // cegah listener lokal menganggap ini penutupan oleh pihak lain
+    try {
+      await FB.disbandRoom(code);
+    } catch (err) {
+      if (session === roomSession) localClosing = false;
+      notifyError(err, "Gagal membubarkan room.");
+      return false;
+    }
+    if (session !== roomSession) return true;
+    resetRoomState();
+    if (callbacks.onLeftRoom) callbacks.onLeftRoom();
+    if (callbacks.onNotify) callbacks.onNotify(opts.cancelMode ? "Room dibatalkan." : "Room dibubarkan. Semua pemain dikembalikan ke menu.", "success");
+    return true;
+  }
+
+  // Pemain/host keluar dari ruangan lalu kembali ke menu Arena Games (lobby maupun saat bermain).
+  async function leaveRoomToArena() {
+    if (!activeRoomCode || !currentUser) {
+      if (callbacks.onLeftRoom) callbacks.onLeftRoom();
+      return true;
+    }
+    if (isHost) {
+      var finishedRoom = Boolean(activeRoomData && activeRoomData.status === "finished");
+      return disbandMabarRoom({ skipConfirm: finishedRoom || countOtherParticipants() === 0 });
+    }
+    var code = activeRoomCode;
+    var uid = currentUser.uid;
+    var session = roomSession;
+    if (activeRoomData && activeRoomData.status === "playing" && hasLaunchedGame) {
+      var ok = await askConfirm("Keluar dari ruangan? Progresmu di room ini akan hilang, sedangkan permainan tetap berlanjut untuk pemain lain.", "Keluar Ruangan", "Keluar");
+      if (!ok) return false;
+      if (session !== roomSession || activeRoomCode !== code) return true; // sudah berubah (di-kick/dibubarkan) saat dialog terbuka
+    }
+    // Matikan listener & timer lokal lebih dulu agar tidak ada trigger ganda (mis. game terbuka ulang).
+    resetRoomState();
+    if (callbacks.onLeftRoom) callbacks.onLeftRoom();
+    try {
+      await FB.leaveRoom(code, uid);
+      if (callbacks.onNotify) callbacks.onNotify("Kamu keluar dari ruangan.", "info");
+    } catch (err) {
+      notifyError(err, "Gagal memperbarui data ruang saat keluar.");
+    }
+    return true;
+  }
+
+  // Kompatibilitas (dipakai saat logout): non-host keluar; host hanya boleh menutup bila tidak ada peserta lain.
   async function leaveMabarRoom() {
     if (activeRoomCode && currentUser) {
-      await FB.leaveRoom(activeRoomCode, currentUser.uid);
+      var code = activeRoomCode;
+      if (isHost) {
+        if (countOtherParticipants() > 0) throw new Error("Bubarkan room dulu sebelum keluar, karena masih ada peserta di dalam ruang.");
+        localClosing = true;
+        try { await FB.disbandRoom(code); }
+        catch (err) { localClosing = false; throw err; }
+      } else {
+        await FB.leaveRoom(code, currentUser.uid);
+      }
     }
     resetRoomState();
   }
 
+  // Moderator terputus mendadak (tab/browser ditutup): pemain keluar aman dan kembali ke menu.
+  function handleHostDisconnected(code) {
+    if (isHost || !currentUser || activeRoomCode !== code) return;
+    if (activeRoomData && activeRoomData.status === "finished") return;
+    var uid = currentUser.uid;
+    resetRoomState();
+    FB.leaveRoom(code, uid).catch(function () {});
+    var msg = "Moderator terputus dari ruangan. Room ditutup dan kamu dikembalikan ke menu.";
+    if (typeof callbacks.onRoomClosed === "function") callbacks.onRoomClosed(msg);
+    else if (callbacks.onNotify) callbacks.onNotify(msg, "info");
+  }
+
   function cleanupSubscription() {
+    if (stopPresence) { stopPresence(); stopPresence = null; }
+    if (stopHostWatch) { stopHostWatch(); stopHostWatch = null; }
     if (unsubRoom) { unsubRoom(); unsubRoom = null; }
   }
 
@@ -793,6 +1012,37 @@ window.LenteraMabar = (function () {
     elModTableBody = document.getElementById("moderator-lobby-tbody");
     elModLiveTbody = document.getElementById("moderator-live-tbody");
     elPreparing = document.getElementById("mabar-preparing");
+    elHostControls = document.getElementById("host-room-controls");
+    elCancelRoomBtn = document.getElementById("btn-cancel-room");
+    elDisbandRoomBtn = document.getElementById("btn-disband-room");
+    elConfirmModal = document.getElementById("room-confirm-modal");
+    elConfirmTitle = document.getElementById("room-confirm-title");
+    elConfirmMessage = document.getElementById("room-confirm-message");
+    elConfirmOk = document.getElementById("btn-room-confirm-ok");
+    elConfirmCancel = document.getElementById("btn-room-confirm-cancel");
+
+    if (elConfirmOk) elConfirmOk.addEventListener("click", function () { closeConfirm(true); });
+    if (elConfirmCancel) elConfirmCancel.addEventListener("click", function () { closeConfirm(false); });
+    if (elConfirmModal) {
+      elConfirmModal.addEventListener("click", function (e) { if (e.target === elConfirmModal) closeConfirm(false); });
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape" && confirmResolve) closeConfirm(false);
+      });
+    }
+
+    // Event delegation: kartu moderator dirender ulang setiap snapshot, jadi klik ditangkap di wadahnya.
+    function onModeratorListClick(e) {
+      var target = e.target;
+      var btn = target && target.closest ? target.closest("[data-kick-uid]") : null;
+      if (!btn || btn.disabled) return;
+      e.preventDefault();
+      kickPlayer(btn.getAttribute("data-kick-uid"), btn.getAttribute("data-kick-name"));
+    }
+    if (elModTableBody) elModTableBody.addEventListener("click", onModeratorListClick);
+    if (elModLiveTbody) elModLiveTbody.addEventListener("click", onModeratorListClick);
+
+    if (elCancelRoomBtn) elCancelRoomBtn.addEventListener("click", function () { disbandMabarRoom({ cancelMode: true }); });
+    if (elDisbandRoomBtn) elDisbandRoomBtn.addEventListener("click", function () { disbandMabarRoom(); });
 
     if (elUsernameInput) {
       elUsernameInput.value = AUTH_STORE.getMabarUsername() || "";
@@ -809,9 +1059,10 @@ window.LenteraMabar = (function () {
     if (elBtnJoin) elBtnJoin.addEventListener("click", joinMabarRoom);
     if (elBtnUpdateMax) elBtnUpdateMax.addEventListener("click", handleUpdateMaxPlayers);
     if (elHostStartBtn) elHostStartBtn.addEventListener("click", hostStartMabar);
-    if (elLeaveRoomBtn) elLeaveRoomBtn.addEventListener("click", async function () {
-      try { await leaveMabarRoom(); }
-      catch (leaveError) { if (callbacks.onNotify) callbacks.onNotify(leaveError.message || "Gagal keluar dari ruang.", "error"); }
+    if (elLeaveRoomBtn) elLeaveRoomBtn.addEventListener("click", function () {
+      leaveRoomToArena().catch(function (leaveError) {
+        if (callbacks.onNotify) callbacks.onNotify((leaveError && leaveError.message) || "Gagal keluar dari ruang.", "error");
+      });
     });
     var skillModal = document.getElementById("hero-skill-modal");
     var btnCloseSkill = document.getElementById("btn-close-hero-skill");
@@ -850,6 +1101,10 @@ window.LenteraMabar = (function () {
     showResultLeaderboard: showResultLeaderboard,
     resetLaunchFlag: function () { hasLaunchedGame = false; },
     isInRoom: function () { return Boolean(activeRoomCode); },
-    leaveMabarRoom: leaveMabarRoom
+    leaveMabarRoom: leaveMabarRoom,
+    leaveRoomToArena: leaveRoomToArena,
+    disbandMabarRoom: disbandMabarRoom,
+    kickPlayer: kickPlayer,
+    isHost: function () { return Boolean(activeRoomCode && isHost); }
   };
 })();
