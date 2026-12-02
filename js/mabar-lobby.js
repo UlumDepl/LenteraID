@@ -353,26 +353,36 @@ window.LenteraMabar = (function () {
       var character = getCharById(player.characterId);
       var card = document.createElement("article");
       card.className = "moderator-player-card";
-      var main = document.createElement("div");
-      main.className = "moderator-player-main";
+      var head = document.createElement("div");
+      head.className = "moderator-player-head";
       var name = document.createElement("strong");
+      name.className = "moderator-player-name";
       name.textContent = player.name || "Pemain";
+      head.appendChild(name);
       var meta = document.createElement("div");
       meta.className = "moderator-player-meta";
       var playerState = player.finished ? "Selesai" : (activeRoomData && activeRoomData.status === "playing" ? "Bermain" : (activeRoomData && activeRoomData.status === "preparing" ? "Persiapan" : "Menunggu"));
-      meta.textContent = character.name + (player.teamName ? " · " + player.teamName : "") + (activeRoomData && player.uid === activeRoomData.hostUid ? " · Host" : "") + " · Stage " + (player.stage || 1) + " · " + (Number(player.score) || 0) + " poin · " + playerState;
-      main.appendChild(name);
-      main.appendChild(meta);
+      var metaParts = [character.name];
+      if (player.teamName) metaParts.push(player.teamName);
+      if (activeRoomData && player.uid === activeRoomData.hostUid) metaParts.push("Host");
+      metaParts.push("Stage " + (player.stage || 1), (Number(player.score) || 0) + " poin", playerState);
+      metaParts.forEach(function (part) {
+        var item = document.createElement("span");
+        item.className = "moderator-meta-item";
+        item.textContent = part;
+        meta.appendChild(item);
+      });
+      var badgeRow = document.createElement("div");
+      badgeRow.className = "moderator-player-status-row";
       var badge = document.createElement("span");
       badge.className = "badge moderator-player-status " + (status.level === "suspect" ? "badge-blocked" : (status.level === "watch" ? "badge-anomaly" : "badge-ok"));
-      badge.textContent = status.label + " · " + (Number(player.cheatCount) || 0) + " pelanggaran · " + (Number(player.awaySeconds) || 0) + " dtk";
-      card.appendChild(main);
-      var actions = document.createElement("div");
-      actions.className = "moderator-player-actions";
-      actions.appendChild(badge);
+      badge.textContent = status.label + " \u00b7 " + (Number(player.cheatCount) || 0) + " pelanggaran \u00b7 " + (Number(player.awaySeconds) || 0) + " dtk";
+      badgeRow.appendChild(badge);
       var canKick = isHost && currentUser && player.uid && player.uid !== currentUser.uid &&
         !(activeRoomData && (player.uid === activeRoomData.hostUid || activeRoomData.status === "finished"));
       if (canKick) {
+        var actions = document.createElement("div");
+        actions.className = "moderator-player-actions";
         var kickBtn = document.createElement("button");
         kickBtn.type = "button";
         kickBtn.className = "btn btn-danger-outline btn-sm moderator-kick-btn";
@@ -382,8 +392,11 @@ window.LenteraMabar = (function () {
         kickBtn.textContent = "Keluarkan";
         if (kickBusy[player.uid]) kickBtn.disabled = true;
         actions.appendChild(kickBtn);
+        head.appendChild(actions);
       }
-      card.appendChild(actions);
+      card.appendChild(head);
+      card.appendChild(meta);
+      card.appendChild(badgeRow);
       container.appendChild(card);
     });
   }
