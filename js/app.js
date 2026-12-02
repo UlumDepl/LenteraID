@@ -25,6 +25,8 @@
 
   var chatSessions = [];
   var activeSessionId = null;
+  var hasAttemptedSoloResume = false;
+  var hasAttemptedMabarResume = false;
 
   // DOM References
   var loginScreen = document.getElementById("login-screen");
@@ -76,11 +78,9 @@
   }
 
   function escapeHtml(str) {
-    return String(str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+    return (window.LenteraUtils && window.LenteraUtils.escapeHtml)
+      ? window.LenteraUtils.escapeHtml(str)
+      : String(str || "");
   }
 
   function sanitizeAllowedHtml(rawHtml) {
@@ -187,6 +187,13 @@
     if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
   }
 
+  document.addEventListener("visibilitychange", function () {
+    if (!currentUser || !currentUser.uid) return;
+    if (document.hidden) stopHeartbeat();
+    else startHeartbeat();
+  });
+  window.addEventListener("pagehide", stopHeartbeat);
+
   // === Quota & Block UI (Sinkron Lokal + Cloud per Jam) ===
   function getEffectiveUsedQuota() {
     if (!currentUser) return 0;
@@ -248,7 +255,7 @@
     }
   }
 
-  // === Riwayat Obrolan ===
+  // === Riwayat Obrolan (Persisten per UID di localStorage + Firestore) ===
   function getUserStorageKey() {
     if (!currentUser) return "guest";
     return String(currentUser.email || currentUser.uid || "guest").trim().toLowerCase();
@@ -259,7 +266,44 @@
   }
 
   function persistSessions() {
-    STORE.saveChatSessions(getUserStorageKey(), chatSessions);
+    if (currentUser && currentUser.uid && typeof STORE.saveChatHistoryByUid === "function") {
+      STORE.saveChatHistoryByUid(currentUser.uid, chatSessions);
+    } else {
+      STORE.saveChatSessions(getUserStorageKey(), chatSessions);
+    }
+  }
+
+  function syncSessionToCloud(sess) {
+    if (!sess || !currentUser || !currentUser.uid || typeof FB.saveChatSession !== "function") return;
+    if (!Array.isArray(sess.messages) || sess.messages.length === 0) return;
+    FB.saveChatSession(currentUser.uid, sess);
+  }
+
+  function mergeChatSessions(localList, cloudList) {
+    var byId = Object.create(null);
+    function take(list) {
+      (Array.isArray(list) ? list : []).forEach(function (s) {
+        if (!s || !s.id) return;
+        var prev = byId[s.id];
+        var sMsgs = Array.isArray(s.messages) ? s.messages : [];
+        var pMsgs = prev && Array.isArray(prev.messages) ? prev.messages : [];
+        if (!prev || sMsgs.length > pMsgs.length || (sMsgs.length === pMsgs.length && (Number(s.updatedAt) || 0) > (Number(prev.updatedAt) || 0))) {
+          byId[s.id] = Object.assign({}, s, { subject: "indonesia", messages: sMsgs });
+        }
+      });
+    }
+    take(localList);
+    take(cloudList);
+    return Object.keys(byId).map(function (k) { return byId[k]; }).sort(function (a, b) {
+      return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+    }).slice(0, 30);
+  }
+
+  function clearScreenChatUI() {
+    chatSessions = [];
+    activeSessionId = null;
+    if (historyList) historyList.textContent = "";
+    if (chatMessages) chatMessages.textContent = "";
   }
 
   function createNewSession(switchNow) {
@@ -283,6 +327,9 @@
 
   function deleteSession(id) {
     chatSessions = chatSessions.filter(function (s) { return s.id !== id; });
+    if (currentUser && currentUser.uid && typeof FB.deleteChatSession === "function") {
+      FB.deleteChatSession(currentUser.uid, id);
+    }
     if (activeSessionId === id) {
       if (chatSessions.length > 0) activeSessionId = chatSessions[0].id;
       else { createNewSession(true); return; }
@@ -310,6 +357,11 @@
       title.className = "history-title";
       title.textContent = sess.title || STR.nav.newChat;
       title.addEventListener("click", function () {
+        if (gameFocusLocked) {
+          showToast(GAME_LOCK_MSG, "info");
+          closeMobileSidebar();
+          return;
+        }
         activeSessionId = sess.id;
         renderHistorySidebar();
         renderActiveChat();
@@ -325,6 +377,10 @@
       delBtn.textContent = "\u00d7";
       delBtn.addEventListener("click", function (e) {
         e.stopPropagation();
+        if (gameFocusLocked) {
+          showToast(GAME_LOCK_MSG, "info");
+          return;
+        }
         deleteSession(sess.id);
       });
 
@@ -389,6 +445,31 @@
     }
   }
 
+  function updateChatBubbleGrouping() {
+    if (!chatMessages) return;
+    var items = Array.prototype.slice.call(chatMessages.children || []).filter(function (el) {
+      return el.classList && el.classList.contains("msg");
+    });
+    var groupClasses = ["is-group-same", "msg-group-start", "msg-group-mid", "msg-group-end", "msg-tail"];
+    items.forEach(function (el, idx) {
+      el.classList.remove.apply(el.classList, groupClasses);
+      var role = el.classList.contains("msg-user") ? "user" : "bot";
+      var prev = idx > 0 ? items[idx - 1] : null;
+      var next = idx < items.length - 1 ? items[idx + 1] : null;
+      var prevSame = Boolean(prev && (prev.classList.contains("msg-user") ? "user" : "bot") === role);
+      var nextSame = Boolean(next && (next.classList.contains("msg-user") ? "user" : "bot") === role);
+
+      if (prevSame) el.classList.add("is-group-same");
+      if (!prevSame && nextSame) el.classList.add("msg-group-start");
+      else if (prevSame && nextSame) el.classList.add("msg-group-mid");
+      else if (prevSame && !nextSame) el.classList.add("msg-group-end");
+
+      if (!nextSame || el.classList.contains("msg-typing")) {
+        el.classList.add("msg-tail");
+      }
+    });
+  }
+
   function appendMessageBubble(msgObj) {
     var div = document.createElement("div");
     div.className = "msg " + (msgObj.role === "user" ? "msg-user" : "msg-bot");
@@ -427,16 +508,20 @@
     meta.textContent = msgObj.time || new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
     div.appendChild(meta);
     chatMessages.appendChild(div);
+    updateChatBubbleGrouping();
     chatMessages.scrollTop = chatMessages.scrollHeight;
     return div;
   }
 
   function appendTypingIndicator() {
     var div = document.createElement("div");
-    div.className = "msg msg-bot";
+    div.className = "msg msg-bot msg-typing msg-tail";
     div.id = "typing-indicator";
-    div.innerHTML = '<div class="typing-dots"><span></span><span></span><span></span></div>';
+    div.setAttribute("role", "status");
+    div.setAttribute("aria-label", "Lentera AI sedang mengetik");
+    div.innerHTML = '<div class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></div>';
     chatMessages.appendChild(div);
+    updateChatBubbleGrouping();
     chatMessages.scrollTop = chatMessages.scrollHeight;
     return div;
   }
@@ -500,6 +585,7 @@
     sess.messages.push(userMsg);
     sess.updatedAt = Date.now();
     persistSessions();
+    syncSessionToCloud(sess);
     renderHistorySidebar();
 
     chatInput.value = "";
@@ -526,6 +612,7 @@
           streamBody.className = "msg-body";
           streamBubble.appendChild(streamBody);
           chatMessages.appendChild(streamBubble);
+          updateChatBubbleGrouping();
         }
         streamBody.innerHTML = renderCleanOutput(partialMain);
         chatMessages.scrollTop = chatMessages.scrollHeight;
@@ -544,6 +631,7 @@
       sess.messages.push(botMsg);
       sess.updatedAt = Date.now();
       persistSessions();
+      syncSessionToCloud(sess);
 
       appendMessageBubble(botMsg);
     } catch (err) {
@@ -563,11 +651,65 @@
     }
   }
 
-  // === Navigasi Halaman ===
+  // === Navigasi Halaman & Mode Fokus Permainan ===
+  var gameFocusLocked = false;
+  var GAME_LOCK_MSG = "Selesaikan atau keluar dari permainan terlebih dahulu untuk membuka halaman lain.";
+
+  function syncGameFocusLock(active) {
+    var next = Boolean(active);
+    gameFocusLocked = next;
+    document.body.classList.toggle("is-game-focus-locked", next);
+
+    var lockTargets = Array.prototype.slice.call(
+      document.querySelectorAll('.nav-item[data-view]:not([data-view="quiz"]), [data-admin-link], [data-open-copyright], #btn-new-chat, #btn-logout, #history-list')
+    );
+    lockTargets.forEach(function (el) {
+      el.classList.toggle("nav-locked", next);
+      if (next) el.setAttribute("aria-disabled", "true");
+      else el.removeAttribute("aria-disabled");
+    });
+
+    if (next) {
+      try {
+        if (!(window.history.state && window.history.state.lenteraGameLock)) {
+          window.history.pushState({ lenteraGameLock: true }, "", window.location.href);
+        }
+      } catch (e) {}
+    }
+  }
+
+  window.addEventListener("popstate", function () {
+    if (!gameFocusLocked) return;
+    try {
+      window.history.pushState({ lenteraGameLock: true }, "", window.location.href);
+    } catch (e) {}
+    showToast(GAME_LOCK_MSG, "info");
+  });
+
+  window.addEventListener("beforeunload", function (e) {
+    if (!gameFocusLocked) return;
+    e.preventDefault();
+    e.returnValue = "";
+  });
+
+  document.querySelectorAll("[data-admin-link]").forEach(function (link) {
+    link.addEventListener("click", function (event) {
+      if (!gameFocusLocked) return;
+      event.preventDefault();
+      showToast(GAME_LOCK_MSG, "info");
+      closeMobileSidebar();
+    });
+  });
+
   function switchView(viewName) {
     if (!currentUser && viewName !== "copyright") {
       appShell.classList.add("hidden");
       loginScreen.classList.remove("hidden");
+      return;
+    }
+    if (gameFocusLocked && viewName !== "quiz") {
+      showToast(GAME_LOCK_MSG, "info");
+      closeMobileSidebar();
       return;
     }
     currentView = viewName;
@@ -587,6 +729,9 @@
       viewTitle.textContent = STR.views.gameTitle;
       viewSubtitle.textContent = STR.views.gameSubtitle;
       refreshCarousels();
+      if (MABAR && typeof MABAR.sweepStaleRooms === "function") {
+        MABAR.sweepStaleRooms(false);
+      }
     } else if (viewName === "copyright") {
       GAME_MGR.stopTimer();
       viewTitle.textContent = STR.views.copyrightTitle;
@@ -960,7 +1105,9 @@
     loginScreen.classList.add("hidden");
     appShell.classList.remove("hidden");
 
-    var loaded = STORE.getChatSessions(getUserStorageKey());
+    var loaded = (currentUser.uid && typeof STORE.getChatHistoryByUid === "function")
+      ? STORE.getChatHistoryByUid(currentUser.uid, getUserStorageKey())
+      : STORE.getChatSessions(getUserStorageKey());
     chatSessions = Array.isArray(loaded)
       ? loaded.map(function (s) { return Object.assign({}, s, { subject: "indonesia" }); })
       : [];
@@ -973,7 +1120,39 @@
     renderActiveChat();
     if (window.location.hash === "#view-copyright") switchView("copyright");
     syncBlockAndQuotaUI();
-    if (!isFromCache) startHeartbeat();
+
+    if (!hasAttemptedSoloResume && typeof GAME_MGR.tryResumeSoloSession === "function") {
+      hasAttemptedSoloResume = true;
+      if (GAME_MGR.tryResumeSoloSession()) {
+        switchView("quiz");
+      }
+    }
+
+    if (!isFromCache) {
+      startHeartbeat();
+      if (currentUser.uid && typeof FB.loadChatHistory === "function") {
+        var expectedUid = currentUser.uid;
+        FB.loadChatHistory(expectedUid).then(function (cloudList) {
+          if (!currentUser || currentUser.uid !== expectedUid || !Array.isArray(cloudList) || !cloudList.length) return;
+          var nonEmptyLocal = chatSessions.filter(function (s) { return Array.isArray(s.messages) && s.messages.length > 0; });
+          var merged = mergeChatSessions(nonEmptyLocal, cloudList);
+          if (!merged.length) return;
+          chatSessions = merged;
+          if (!activeSessionId || !chatSessions.some(function (s) { return s.id === activeSessionId; })) {
+            activeSessionId = chatSessions[0].id;
+          }
+          persistSessions();
+          renderHistorySidebar();
+          if (!isSendingChat) renderActiveChat();
+        });
+      }
+      if (!hasAttemptedMabarResume && typeof MABAR.tryResumeActiveRoom === "function") {
+        hasAttemptedMabarResume = true;
+        MABAR.tryResumeActiveRoom(currentUser).then(function (resumed) {
+          if (resumed) switchView("quiz");
+        }).catch(function () {});
+      }
+    }
   }
 
   function showPublicCopyrightView() {
@@ -996,15 +1175,6 @@
   // Tautan admin selalu disembunyikan lebih dulu; baru tampil setelah Firebase memverifikasi akun admin.
   syncAdminLinks("");
 
-  var cachedSession = AUTH_STORE.getCachedSession();
-  if (cachedSession && cachedSession.uid) {
-    enterApp(cachedSession, true);
-  } else if (window.location.hash === "#view-copyright") {
-    showPublicCopyrightView();
-  } else {
-    loginScreen.classList.remove("hidden");
-  }
-
   async function handleAuthStateChange(fbUser) {
     if (unsubscribeUserDoc) { unsubscribeUserDoc(); unsubscribeUserDoc = null; }
 
@@ -1012,6 +1182,9 @@
       syncAdminLinks("");
       closeOnboardingModal();
       AUTH_STORE.clearCachedSession();
+      clearScreenChatUI();
+      hasAttemptedSoloResume = false;
+      hasAttemptedMabarResume = false;
       currentUser = null;
       stopHeartbeat();
       GAME_MGR.stopTimer();
@@ -1055,18 +1228,6 @@
     });
   }
 
-  if (FB.isReady()) {
-    FB.onAuthChanged(function (fbUser) {
-      handleAuthStateChange(fbUser).catch(function (authError) {
-        console.error("Gagal memproses status masuk:", authError);
-        showToast("Terjadi kendala saat memuat akunmu. Coba muat ulang halaman.", "error");
-      });
-    });
-  } else if (!cachedSession && window.location.hash !== "#view-copyright") {
-    loginScreen.classList.remove("hidden");
-    showLoginError(STR.login.firebaseUnavailable);
-  }
-
   btnGoogleLogin.addEventListener("click", async function () {
     clearLoginError();
     if (window.location.protocol === "file:") {
@@ -1093,6 +1254,11 @@
   });
 
   document.getElementById("btn-logout").addEventListener("click", async function () {
+    if (gameFocusLocked) {
+      showToast(GAME_LOCK_MSG, "info");
+      closeMobileSidebar();
+      return;
+    }
     GAME_MGR.stopTimer();
     try { await MABAR.leaveMabarRoom(); }
     catch (leaveError) { showToast((leaveError && leaveError.message) || "Selesaikan atau tinggalkan ruang mabar dulu sebelum keluar.", "error"); return; }
@@ -1103,6 +1269,9 @@
     try { await FB.logout(); }
     catch (logoutError) { console.error("Gagal keluar:", logoutError); }
     currentUser = null;
+    clearScreenChatUI();
+    hasAttemptedSoloResume = false;
+    hasAttemptedMabarResume = false;
     syncAdminLinks("");
     closeOnboardingModal();
     appShell.classList.add("hidden");
@@ -1113,6 +1282,11 @@
   document.querySelectorAll("[data-open-copyright]").forEach(function (link) {
     link.addEventListener("click", function (event) {
       event.preventDefault();
+      if (gameFocusLocked) {
+        showToast(GAME_LOCK_MSG, "info");
+        closeMobileSidebar();
+        return;
+      }
       if (!appShell.classList.contains("hidden")) {
         switchView("copyright");
       } else {
@@ -1126,6 +1300,11 @@
   });
 
   document.getElementById("btn-new-chat").addEventListener("click", function () {
+    if (gameFocusLocked) {
+      showToast(GAME_LOCK_MSG, "info");
+      closeMobileSidebar();
+      return;
+    }
     createNewSession(true);
     closeMobileSidebar();
   });
@@ -1410,6 +1589,7 @@
       return MABAR.pushPlayerUpdate(patch, force);
     },
     onGameFinished: function () { MABAR.showResultLeaderboard(); },
+    onActiveGameChange: syncGameFocusLock,
     onNotify: showToast
   });
 
@@ -1417,6 +1597,11 @@
     onStartSharedGame: function (payload) {
       switchView("quiz");
       GAME_MGR.launchWithData(payload);
+    },
+    onRoomPauseChanged: function (paused) {
+      if (typeof GAME_MGR.setExternalPaused === "function") {
+        GAME_MGR.setExternalPaused(Boolean(paused));
+      }
     },
     onOpenModeratorView: function (room) {
       switchView("quiz");
@@ -1445,10 +1630,31 @@
     onQuestionRecovery: setQuestionRecovery,
     getGameSetupParams: function () {
       var params = GAME_MGR.getSetupParams() || {};
-      params.difficulty = setupSelections.difficulty;
-      params.questionsPerStage = setupSelections.questionsPerStage;
+      if (!params.difficulty) params.difficulty = setupSelections.difficulty;
+      if (!params.questionsPerStage) params.questionsPerStage = setupSelections.questionsPerStage;
       return params;
     },
     onNotify: showToast
   });
+
+  var cachedSession = AUTH_STORE.getCachedSession();
+  if (cachedSession && cachedSession.uid) {
+    enterApp(cachedSession, true);
+  } else if (window.location.hash === "#view-copyright") {
+    showPublicCopyrightView();
+  } else {
+    loginScreen.classList.remove("hidden");
+  }
+
+  if (FB.isReady()) {
+    FB.onAuthChanged(function (fbUser) {
+      handleAuthStateChange(fbUser).catch(function (authError) {
+        console.error("Gagal memproses status masuk:", authError);
+        showToast("Terjadi kendala saat memuat akunmu. Coba muat ulang halaman.", "error");
+      });
+    });
+  } else if (!cachedSession && window.location.hash !== "#view-copyright") {
+    loginScreen.classList.remove("hidden");
+    showLoginError(STR.login.firebaseUnavailable);
+  }
 })();

@@ -1,7 +1,115 @@
 /**
- * Konfigurasi Global Lentera ID
+ * Konfigurasi Global & Utilitas Bersama Lentera ID
  * Kredensial lingkungan dimuat dari js/env.js (diabaikan .gitignore & diisi GitHub Secrets saat deploy).
  */
+window.LenteraUtils = (function () {
+  function safeJsonParse(raw, fallback) {
+    if (!raw) return fallback;
+    try { return JSON.parse(raw); } catch (e) { return fallback; }
+  }
+
+  function readStorage(storageObj, key, fallback) {
+    try {
+      var st = storageObj || window.localStorage;
+      var raw = st ? st.getItem(key) : null;
+      return typeof fallback === "string" ? (raw || fallback) : safeJsonParse(raw, fallback);
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function writeStorage(storageObj, key, value) {
+    try {
+      var st = storageObj || window.localStorage;
+      if (!st) return false;
+      st.setItem(key, typeof value === "string" ? value : JSON.stringify(value));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function removeStorage(storageObj, key) {
+    try {
+      var st = storageObj || window.localStorage;
+      if (st) st.removeItem(key);
+    } catch (e) {}
+  }
+
+  function toMillis(val) {
+    if (!val) return 0;
+    if (typeof val === "number") return isFinite(val) ? val : 0;
+    if (typeof val.toMillis === "function") return val.toMillis();
+    if (typeof val.seconds === "number") return val.seconds * 1000;
+    var parsed = Date.parse(String(val));
+    return isNaN(parsed) ? 0 : parsed;
+  }
+
+  function formatRelativeTime(ts) {
+    var ms = toMillis(ts);
+    if (!ms) return "-";
+    var diff = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diff < 10) return "Baru saja";
+    if (diff < 60) return diff + " detik lalu";
+    var min = Math.floor(diff / 60);
+    if (min < 60) return min + " menit lalu";
+    var hour = Math.floor(min / 60);
+    if (hour < 24) return hour + " jam lalu";
+    return Math.floor(hour / 24) + " hari lalu";
+  }
+
+  function escapeHtml(str) {
+    return String(str === null || typeof str === "undefined" ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function createEl(tag, className, text) {
+    var el = document.createElement(tag);
+    if (className) el.className = className;
+    if (typeof text === "string") el.textContent = text;
+    return el;
+  }
+
+  function drawSpriteCanvas(canvas, charObj, w, h, animState, phase) {
+    if (!canvas || !window.LenteraSprite || typeof window.LenteraSprite.drawCharacter !== "function") return false;
+    var dpr = Math.min(3, window.devicePixelRatio || 1);
+    var targetW = Math.round(w * dpr);
+    var targetH = Math.round(h * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    var ctx = canvas.getContext("2d");
+    if (!ctx) return false;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    window.LenteraSprite.drawCharacter(ctx, {
+      x: 2, y: 1, w: w - 4, h: h - 2,
+      animState: animState || "idle",
+      phase: phase || 0,
+      facing: 1,
+      character: charObj
+    });
+    return true;
+  }
+
+  return {
+    safeJsonParse: safeJsonParse,
+    readStorage: readStorage,
+    writeStorage: writeStorage,
+    removeStorage: removeStorage,
+    toMillis: toMillis,
+    formatRelativeTime: formatRelativeTime,
+    escapeHtml: escapeHtml,
+    createEl: createEl,
+    drawSpriteCanvas: drawSpriteCanvas
+  };
+})();
+
 (function () {
   var ENV = window.LENTERA_ENV || {};
   var FB_CFG = ENV.FIREBASE_CONFIG || {};
@@ -31,9 +139,6 @@
     ],
 
     ENGINE_MODELS: [
-      "gemini-3.8-flash",
-      "gemini-3.6-flash",
-      "gemini-3.5-flash-lite",
       "gemini-2.5-flash-lite",
       "gemini-2.5-flash"
     ],
@@ -154,11 +259,7 @@ window.LenteraAuthStorage = (function () {
     ? window.LENTERA_CONFIG.FREE_CHARACTER_IDS.slice()
     : ["pocong", "kuntilanak", "ermus"];
 
-  function safeParse(raw, fallback) {
-    if (!raw) return fallback;
-    try { return JSON.parse(raw); } catch (e) { return fallback; }
-  }
-
+  var U = window.LenteraUtils;
   function normalizeUnlocked(list) {
     var base = DEFAULT_FREE_CHARACTERS.slice();
     if (Array.isArray(list)) {
@@ -171,91 +272,116 @@ window.LenteraAuthStorage = (function () {
 
   return {
     getSelectedCharacter: function () {
-      try { return localStorage.getItem(CHAR_KEY) || "pocong"; } catch (e) { return "pocong"; }
+      return U.readStorage(localStorage, CHAR_KEY, "pocong") || "pocong";
     },
     setSelectedCharacter: function (charId) {
-      try { localStorage.setItem(CHAR_KEY, charId); } catch (e) {}
+      U.writeStorage(localStorage, CHAR_KEY, charId);
     },
     getMabarUsername: function () {
-      try { return localStorage.getItem(USERNAME_KEY) || ""; } catch (e) { return ""; }
+      return U.readStorage(localStorage, USERNAME_KEY, "");
     },
     setMabarUsername: function (name) {
-      try { localStorage.setItem(USERNAME_KEY, String(name || "").trim().slice(0, 24)); } catch (e) {}
+      U.writeStorage(localStorage, USERNAME_KEY, String(name || "").trim().slice(0, 24));
     },
     getLocalRoster: function () {
-      var parsed = safeParse(localStorage.getItem(ROSTER_KEY), {
+      var parsed = U.readStorage(localStorage, ROSTER_KEY, {
         coins: 0,
         unlockedCharacters: DEFAULT_FREE_CHARACTERS.slice()
       });
+      if (!parsed || typeof parsed !== "object") parsed = { coins: 0, unlockedCharacters: DEFAULT_FREE_CHARACTERS.slice() };
       parsed.coins = Math.max(0, Number(parsed.coins) || 0);
       parsed.unlockedCharacters = normalizeUnlocked(parsed.unlockedCharacters);
       return parsed;
     },
     saveLocalRoster: function (data) {
-      var safeData = {
+      U.writeStorage(localStorage, ROSTER_KEY, {
         coins: Math.max(0, Number(data && data.coins) || 0),
         unlockedCharacters: normalizeUnlocked(data && data.unlockedCharacters)
-      };
-      try { localStorage.setItem(ROSTER_KEY, JSON.stringify(safeData)); } catch (e) {}
+      });
     },
     getCachedSession: function () {
-      var parsed = safeParse(localStorage.getItem(SESSION_CACHE_KEY), null);
-      if (!parsed) return null;
+      var parsed = U.readStorage(localStorage, SESSION_CACHE_KEY, null);
+      if (!parsed || typeof parsed !== "object") return null;
       parsed.unlockedCharacters = normalizeUnlocked(parsed.unlockedCharacters);
       return parsed;
     },
     setCachedSession: function (userObj) {
       if (!userObj || !userObj.uid) return;
-      try {
-        localStorage.setItem(SESSION_CACHE_KEY, JSON.stringify({
-          uid: userObj.uid,
-          email: userObj.email || "",
-          name: userObj.name || "Pengguna",
-          photoURL: userObj.photoURL || "",
-          requests: Number(userObj.requests || 0),
-          bestQuizScore: Number(userObj.bestQuizScore || 0),
-          coins: Number(userObj.coins || 0),
-          unlockedCharacters: normalizeUnlocked(userObj.unlockedCharacters),
-          profileCompleted: userObj.profileCompleted === true,
-          selectedCharacter: typeof userObj.selectedCharacter === "string" ? userObj.selectedCharacter : "",
-          isBlocked: Boolean(userObj.isBlocked),
-          blockReason: userObj.blockReason || ""
-        }));
-      } catch (e) {}
+      U.writeStorage(localStorage, SESSION_CACHE_KEY, {
+        uid: userObj.uid,
+        email: userObj.email || "",
+        name: userObj.name || "Pengguna",
+        photoURL: userObj.photoURL || "",
+        requests: Number(userObj.requests || 0),
+        bestQuizScore: Number(userObj.bestQuizScore || 0),
+        coins: Number(userObj.coins || 0),
+        unlockedCharacters: normalizeUnlocked(userObj.unlockedCharacters),
+        profileCompleted: userObj.profileCompleted === true,
+        selectedCharacter: typeof userObj.selectedCharacter === "string" ? userObj.selectedCharacter : "",
+        isBlocked: Boolean(userObj.isBlocked),
+        blockReason: userObj.blockReason || ""
+      });
     },
     clearCachedSession: function () {
-      try { localStorage.removeItem(SESSION_CACHE_KEY); } catch (e) {}
+      U.removeStorage(localStorage, SESSION_CACHE_KEY);
     },
     getLocalHourlyQuota: function (uid) {
       var bucket = Math.floor(Date.now() / 3600000);
       var key = "lenteraid_quota_" + String(uid || "anon");
-      var saved = safeParse(localStorage.getItem(key), { bucket: bucket, used: 0 });
-      if (saved.bucket !== bucket) return { bucket: bucket, used: 0 };
+      var saved = U.readStorage(localStorage, key, { bucket: bucket, used: 0 });
+      if (!saved || saved.bucket !== bucket) return { bucket: bucket, used: 0 };
       return { bucket: bucket, used: Math.max(0, Number(saved.used) || 0) };
     },
     setLocalHourlyQuota: function (uid, used) {
       var bucket = Math.floor(Date.now() / 3600000);
-      var key = "lenteraid_quota_" + String(uid || "anon");
-      try {
-        localStorage.setItem(key, JSON.stringify({ bucket: bucket, used: Math.max(0, Math.floor(Number(used) || 0)) }));
-      } catch (e) {}
-      return { bucket: bucket, used: Math.max(0, Math.floor(Number(used) || 0)) };
+      var clean = Math.max(0, Math.floor(Number(used) || 0));
+      U.writeStorage(localStorage, "lenteraid_quota_" + String(uid || "anon"), { bucket: bucket, used: clean });
+      return { bucket: bucket, used: clean };
     }
   };
 })();
 
 window.LenteraStore = (function () {
+  var U = window.LenteraUtils;
   var CHATS_PREFIX = "lenteraid_chats_v6_";
-  function safeParse(raw, fallback) {
-    if (!raw) return fallback;
-    try { return JSON.parse(raw); } catch (e) { return fallback; }
+  var CHAT_UID_PREFIX = "lenteraid_chat_history_";
+  function sanitizeSessions(sessions) {
+    return (Array.isArray(sessions) ? sessions : []).slice(0, 30).map(function (s) {
+      if (!s || typeof s !== "object") return null;
+      return {
+        id: String(s.id || ""),
+        title: String(s.title || "Obrolan Baru").slice(0, 120),
+        subject: "indonesia",
+        messages: Array.isArray(s.messages) ? s.messages.slice(-80) : [],
+        updatedAt: Number(s.updatedAt) || Date.now()
+      };
+    }).filter(function (s) { return s && s.id; });
   }
   return {
     getChatSessions: function (userKey) {
-      try { return safeParse(localStorage.getItem(CHATS_PREFIX + userKey), []); } catch (e) { return []; }
+      var parsed = U.readStorage(localStorage, CHATS_PREFIX + userKey, []);
+      return Array.isArray(parsed) ? parsed : [];
     },
     saveChatSessions: function (userKey, sessions) {
-      try { localStorage.setItem(CHATS_PREFIX + userKey, JSON.stringify(sessions.slice(0, 30))); } catch (e) {}
+      U.writeStorage(localStorage, CHATS_PREFIX + userKey, sanitizeSessions(sessions));
+    },
+    getChatHistoryByUid: function (uid, legacyKey) {
+      if (!uid) return [];
+      var parsed = U.readStorage(localStorage, CHAT_UID_PREFIX + uid, null);
+      if (Array.isArray(parsed)) return sanitizeSessions(parsed);
+      if (legacyKey) {
+        var legacy = U.readStorage(localStorage, CHATS_PREFIX + legacyKey, null);
+        if (Array.isArray(legacy) && legacy.length) {
+          var migrated = sanitizeSessions(legacy);
+          U.writeStorage(localStorage, CHAT_UID_PREFIX + uid, migrated);
+          return migrated;
+        }
+      }
+      return [];
+    },
+    saveChatHistoryByUid: function (uid, sessions) {
+      if (!uid) return;
+      U.writeStorage(localStorage, CHAT_UID_PREFIX + uid, sanitizeSessions(sessions));
     }
   };
 })();

@@ -12,11 +12,17 @@
     "lentera-quiz": "Lentera Kuis"
   };
 
+  var authCheckingScreen = document.getElementById("admin-auth-checking");
   var loginScreen = document.getElementById("admin-login-screen");
   var adminShell = document.getElementById("admin-shell");
   var authError = document.getElementById("admin-auth-error");
   var adminIdentity = document.getElementById("admin-identity");
   var btnAdminGoogle = document.getElementById("btn-admin-google");
+  var btnSweepRooms = document.getElementById("btn-sweep-stale-rooms");
+  var btnClearLogs = document.getElementById("btn-clear-admin-logs");
+  var confirmClearModal = document.getElementById("admin-confirm-modal");
+  var btnCancelClearLogs = document.getElementById("btn-cancel-clear-logs");
+  var btnConfirmClearLogs = document.getElementById("btn-confirm-clear-logs");
 
   var kpiOnlineUsers = document.getElementById("kpi-online-users");
   var kpiTotalUsers = document.getElementById("kpi-total-users");
@@ -27,8 +33,10 @@
   var searchInput = document.getElementById("search-user");
   var filterSelect = document.getElementById("filter-status");
   var tbody = document.getElementById("admin-user-tbody");
-  var roomsTbody = document.getElementById("admin-rooms-tbody");
+  var roomsListEl = document.getElementById("admin-rooms-list");
+  var roomsCountBadge = document.getElementById("admin-rooms-count-badge");
   var logList = document.getElementById("admin-log-list");
+  var logsCountBadge = document.getElementById("admin-logs-count-badge");
   var liveClockEl = document.getElementById("live-clock-wib");
 
   var blockModal = document.getElementById("block-modal");
@@ -74,14 +82,10 @@
   }
 
   function formatLastSeen(ts) {
-    var num = Number(ts || 0);
-    if (!num) return "Belum ada aktivitas";
-    var diffSec = Math.max(0, Math.floor((Date.now() - num) / 1000));
-    if (diffSec < 10) return "Baru saja";
-    if (diffSec < 60) return diffSec + " detik lalu";
-    if (diffSec < 3600) return Math.floor(diffSec / 60) + " menit lalu";
-    if (diffSec < 86400) return Math.floor(diffSec / 3600) + " jam lalu";
-    return Math.floor(diffSec / 86400) + " hari lalu";
+    if (!ts) return "Belum ada aktivitas";
+    return (window.LenteraUtils && window.LenteraUtils.formatRelativeTime)
+      ? window.LenteraUtils.formatRelativeTime(ts)
+      : "-";
   }
 
   function classifyAccount(user) {
@@ -91,10 +95,9 @@
   }
 
   function createEl(tag, className, text) {
-    var el = document.createElement(tag);
-    if (className) el.className = className;
-    if (typeof text === "string") el.textContent = text;
-    return el;
+    return (window.LenteraUtils && window.LenteraUtils.createEl)
+      ? window.LenteraUtils.createEl(tag, className, text)
+      : document.createElement(tag);
   }
 
   function renderDashboard() {
@@ -219,55 +222,84 @@
       });
     }
 
-    roomsTbody.textContent = "";
-    if (!sortedRooms.length) {
-      var rEmpty = document.createElement("tr");
-      var rCell = createEl("td", "", "Belum ada ruang Arena Game aktif saat ini.");
-      rCell.colSpan = 6;
-      rCell.style.textAlign = "center";
-      rCell.style.color = "var(--text-secondary)";
-      rCell.style.padding = "18px";
-      rEmpty.appendChild(rCell);
-      roomsTbody.appendChild(rEmpty);
-    } else {
-      sortedRooms.forEach(function (rm) {
-        var tr = document.createElement("tr");
-        var tdCode = document.createElement("td");
-        tdCode.appendChild(createEl("strong", "", rm.code || "-"));
-        tr.appendChild(tdCode);
+    if (roomsCountBadge) roomsCountBadge.textContent = String(sortedRooms.length);
+    if (roomsListEl) {
+      roomsListEl.textContent = "";
+      if (!sortedRooms.length) {
+        roomsListEl.appendChild(createEl("div", "admin-empty-state", "Belum ada ruang Arena Game aktif saat ini."));
+      } else {
+        sortedRooms.forEach(function (rm) {
+          var row = document.createElement("article");
+          row.className = "admin-room-row";
+          var stale = typeof FB.isRoomStale === "function" ? FB.isRoomStale(rm, Date.now()) : false;
 
-        tr.appendChild(createEl("td", "", rm.hostName || "-"));
-        tr.appendChild(createEl("td", "", (GAME_NAMES[rm.gameType] || rm.gameType || "-") + " \u2022 " + (rm.stageCount || 3) + " stage"));
-        tr.appendChild(createEl("td", "", String(rm.playerCount || 0) + " / " + String(rm.maxPlayers || 0)));
+          var ident = createEl("div", "admin-room-ident");
+          ident.appendChild(createEl("strong", "admin-room-code", rm.code || "-"));
+          ident.appendChild(createEl("span", "admin-room-host", "Host: " + (rm.hostName || "-")));
+          row.appendChild(ident);
 
-        var tdSt = document.createElement("td");
-        tdSt.appendChild(createEl(
-          "span",
-          rm.status === "playing" ? "badge badge-ok" : "badge badge-anomaly",
-          rm.status === "playing" ? "Sedang bermain" : "Menunggu di lobby"
-        ));
-        tr.appendChild(tdSt);
+          row.appendChild(createEl("div", "admin-room-meta", (GAME_NAMES[rm.gameType] || rm.gameType || "-") + " \u2022 " + (rm.stageCount || 3) + " stage"));
+          row.appendChild(createEl("div", "admin-room-players tabular-nums", String(rm.playerCount || 0) + " / " + String(rm.maxPlayers || 0) + " pemain"));
 
-        tr.appendChild(createEl("td", "", formatLastSeen(rm.updatedAt || rm.createdAt)));
-        roomsTbody.appendChild(tr);
-      });
+          var statusWrap = createEl("div", "admin-room-status");
+          var statusClass = stale ? "badge badge-stale" : (rm.paused ? "badge badge-anomaly" : (rm.status === "playing" ? "badge badge-ok" : "badge badge-anomaly"));
+          var statusLabel = stale ? "Macet / Kosong" : (rm.paused ? "Dijeda" : (rm.status === "playing" ? "Sedang bermain" : "Menunggu di lobby"));
+          statusWrap.appendChild(createEl("span", statusClass, statusLabel));
+          row.appendChild(statusWrap);
+
+          row.appendChild(createEl("div", "admin-room-time tabular-nums", formatLastSeen(rm.lastProgressAt || rm.updatedAt || rm.createdAt)));
+          roomsListEl.appendChild(row);
+        });
+      }
     }
   }
 
   function renderLogs() {
+    if (logsCountBadge) logsCountBadge.textContent = String(firestoreLogs.length);
     logList.textContent = "";
+    if (btnClearLogs) btnClearLogs.disabled = firestoreLogs.length === 0;
     if (!firestoreLogs.length) {
-      var liEmpty = createEl("li", "", "Belum ada aktivitas admin tercatat di Firestore.");
-      liEmpty.style.color = "var(--text-secondary)";
+      var liEmpty = createEl("li", "admin-empty-state log-empty", "Belum ada aktivitas admin tercatat di Firestore.");
       logList.appendChild(liEmpty);
       return;
     }
     firestoreLogs.forEach(function (item) {
       var li = document.createElement("li");
-      li.appendChild(createEl("span", "", item.message || ""));
-      li.appendChild(createEl("span", "log-time", item.time || ""));
+      li.className = "admin-log-row";
+      var main = createEl("div", "admin-log-main");
+      main.appendChild(createEl("span", "admin-log-dot"));
+      main.appendChild(createEl("span", "admin-log-msg", item.message || ""));
+      li.appendChild(main);
+      li.appendChild(createEl("span", "log-time tabular-nums", item.time || ""));
       logList.appendChild(li);
     });
+  }
+
+  function openClearLogsModal() {
+    touchActivity();
+    if (!firestoreLogs.length || !confirmClearModal) return;
+    confirmClearModal.classList.remove("hidden");
+  }
+
+  function closeClearLogsModal() {
+    if (confirmClearModal) confirmClearModal.classList.add("hidden");
+  }
+
+  async function confirmClearLogs() {
+    touchActivity();
+    if (!isAdminActive || typeof FB.clearAdminLogs !== "function") return;
+    if (btnConfirmClearLogs) { btnConfirmClearLogs.disabled = true; btnConfirmClearLogs.textContent = "Membersihkan..."; }
+    try {
+      await FB.clearAdminLogs();
+      firestoreLogs = [];
+      renderLogs();
+      closeClearLogsModal();
+    } catch (err) {
+      closeClearLogsModal();
+      showAuthError("Gagal membersihkan log admin: " + (err.message || err.code));
+    } finally {
+      if (btnConfirmClearLogs) { btnConfirmClearLogs.disabled = false; btnConfirmClearLogs.textContent = "Ya, Bersihkan"; }
+    }
   }
 
   function findUserByUid(uid) {
@@ -356,7 +388,40 @@
       firestoreLogs = list;
       renderLogs();
     });
-    liveTickTimer = setInterval(renderDashboard, 1000);
+    var slowRefreshTicks = 0;
+    liveTickTimer = setInterval(function () {
+      if (!isAdminActive) return;
+      var timeoutMs = CFG.ADMIN_SESSION_TIMEOUT_MS || 1800000;
+      if (Date.now() - lastInteractionAt > timeoutMs) {
+        forceLogoutAdmin("Sesi berakhir karena 30 menit tidak ada aktivitas. Silakan masuk kembali.");
+        return;
+      }
+      updateLiveClock();
+      slowRefreshTicks += 1;
+      if (slowRefreshTicks >= 15) {
+        slowRefreshTicks = 0;
+        if (!document.hidden) renderDashboard();
+      }
+    }, 1000);
+    if (typeof FB.sweepStaleRooms === "function") {
+      FB.sweepStaleRooms({ force: false }).catch(function () {});
+    }
+  }
+
+  async function handleSweepStaleRooms() {
+    touchActivity();
+    if (!isAdminActive || typeof FB.sweepStaleRooms !== "function") return;
+    if (btnSweepRooms) { btnSweepRooms.disabled = true; btnSweepRooms.textContent = "Membersihkan..."; }
+    try {
+      var res = await FB.sweepStaleRooms({ force: true, checkPlayers: true });
+      var count = (res && res.swept) || 0;
+      await FB.addAdminLog("Menutup " + count + " ruang kosong/macet");
+      renderDashboard();
+    } catch (err) {
+      showAuthError("Gagal membersihkan ruang kosong/macet: " + (err.message || err.code));
+    } finally {
+      if (btnSweepRooms) { btnSweepRooms.disabled = false; btnSweepRooms.textContent = "Tutup Ruang Kosong"; }
+    }
   }
 
   async function forceLogoutAdmin(reasonMsg) {
@@ -371,8 +436,13 @@
     if (reasonMsg) showAuthError(reasonMsg);
   }
 
+  function hideCheckingScreen() {
+    if (authCheckingScreen) authCheckingScreen.classList.add("hidden");
+  }
+
   if (FB.isReady()) {
     FB.onAuthChanged(async function (fbUser) {
+      hideCheckingScreen();
       if (!fbUser) {
         isAdminActive = false;
         stopAdminListeners();
@@ -388,7 +458,7 @@
         stopAdminListeners();
         adminShell.classList.add("hidden");
         loginScreen.classList.remove("hidden");
-        showAuthError("Akun " + email + " tidak terdaftar sebagai admin. Pilih akun Google lain untuk masuk panel admin.");
+        showAuthError("Akses ditolak: akun " + email + " tidak terdaftar sebagai admin resmi Lentera ID.");
         return;
       }
 
@@ -403,6 +473,8 @@
       startAdminListeners();
     });
   } else {
+    hideCheckingScreen();
+    loginScreen.classList.remove("hidden");
     showAuthError("Layanan Firebase tidak dapat dimuat. Periksa koneksi internet Anda.");
   }
 
@@ -440,8 +512,16 @@
 
   document.getElementById("btn-cancel-block").addEventListener("click", closeBlockModal);
   document.getElementById("btn-confirm-block").addEventListener("click", confirmBlock);
+  if (btnSweepRooms) btnSweepRooms.addEventListener("click", handleSweepStaleRooms);
+  if (btnClearLogs) btnClearLogs.addEventListener("click", openClearLogsModal);
+  if (btnCancelClearLogs) btnCancelClearLogs.addEventListener("click", closeClearLogsModal);
+  if (btnConfirmClearLogs) btnConfirmClearLogs.addEventListener("click", confirmClearLogs);
+  if (confirmClearModal) {
+    confirmClearModal.addEventListener("click", function (e) { if (e.target === confirmClearModal) closeClearLogsModal(); });
+  }
 
   ["click", "keydown", "mousemove"].forEach(function (ev) {
     document.addEventListener(ev, touchActivity, { passive: true });
   });
+  window.addEventListener("pagehide", stopAdminListeners);
 })();

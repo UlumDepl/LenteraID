@@ -15,20 +15,28 @@ window.LenteraEngine = (function () {
   var circuitOpenUntil = 0;
 
   var activeRequests = 0;
-  var MAX_CONCURRENT = 2;
+  var MAX_CONCURRENT = 4;
   var queue = [];
   var lastQuota = null;
 
-  var TARGET_CACHE_KEY = "lenteraid_fast_target_v5";
+  var TARGET_CACHE_KEY = "lenteraid_fast_target_v6";
   var preferredLocalTarget = loadPreferredTarget();
   var discoveredModels = null;
 
   var DEFAULT_MODELS = [
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash"
+  ];
+
+  var BATCH_SUBTOPICS = [
+    "kata baku, kata tidak baku, dan ragam resmi KBBI",
+    "tanda baca EYD V (koma, titik dua, tanda hubung, tanda petik)",
+    "penulisan huruf kapital, huruf miring, dan angka/bilangan EYD V",
+    "imbuhan (meN-, peN-, -kan, -i) dan kata depan (di, ke, dari)",
+    "kata serapan bahasa asing/daerah dan penyesuaian ejaan EYD V",
+    "kalimat efektif, kehematan kata, dan keparalelan struktur",
+    "makna istilah, sinonim, antonim, dan polisemi dalam konteks",
+    "majas, ungkapan, peribahasa, dan gagasan pokok paragraf"
   ];
 
   function loadPreferredTarget() {
@@ -131,7 +139,7 @@ window.LenteraEngine = (function () {
 
   function buildFastPayload(payload, kind, model) {
     var genCfg = Object.assign({}, (payload && payload.generationConfig) || {});
-    if (/gemini-2\.5/i.test(model) && !genCfg.thinkingConfig) {
+    if (/gemini-2\.5/i.test(model)) {
       genCfg.thinkingConfig = { thinkingBudget: 0 };
     }
     var out = {
@@ -183,7 +191,7 @@ window.LenteraEngine = (function () {
     return ["studio", "vertex_v1"];
   }
 
-  function extractTextFromResponse(data) {
+  function extractTextFromResponse(data, preserveWhitespace) {
     var cands = data && data.candidates;
     if (!Array.isArray(cands) || !cands.length) return "";
     var parts = cands[0] && cands[0].content && cands[0].content.parts;
@@ -194,7 +202,70 @@ window.LenteraEngine = (function () {
         texts.push(parts[i].text);
       }
     }
-    return texts.join("").trim() || String((parts[0] && parts[0].text) || "").trim();
+    var joined = texts.join("");
+    if (preserveWhitespace) {
+      return joined || String((parts[0] && parts[0].text) || "");
+    }
+    return joined.trim() || String((parts[0] && parts[0].text) || "").trim();
+  }
+
+  async function consumeSseResponse(res, onChunk, defaultModel) {
+    var reader = res.body.getReader();
+    var decoder = new TextDecoder("utf-8");
+    var buf = "";
+    var fullText = "";
+    var streamQuota = null;
+    var streamModel = defaultModel || "";
+
+    function processLines(lines) {
+      for (var i = 0; i < lines.length; i++) {
+        var ln = lines[i].trim();
+        if (!ln.startsWith("data:")) continue;
+        var jsonStr = ln.slice(5).trim();
+        if (!jsonStr || jsonStr === "[DONE]") continue;
+        try {
+          var parsed = JSON.parse(jsonStr);
+          if (parsed && parsed.quota) {
+            streamQuota = parsed.quota;
+            lastQuota = parsed.quota;
+          }
+          if (parsed && parsed.model) {
+            streamModel = parsed.model;
+          }
+          var piece = (parsed && typeof parsed.text === "string")
+            ? parsed.text
+            : extractTextFromResponse(parsed, true);
+          if (piece) {
+            fullText += piece;
+            if (typeof onChunk === "function") onChunk(cleanOutputText(fullText));
+          }
+        } catch (parseErr) {}
+      }
+    }
+
+    try {
+      while (true) {
+        var step = await reader.read();
+        if (step.done) {
+          buf += decoder.decode();
+          if (buf) processLines(buf.split(/\r?\n/));
+          break;
+        }
+        buf += decoder.decode(step.value, { stream: true });
+        var lines = buf.split(/\r?\n/);
+        buf = lines.pop() || "";
+        processLines(lines);
+      }
+    } catch (readErr) {
+      if (!fullText.trim()) {
+        return { ok: false, status: 502, error: readErr.message || "Stream terputus" };
+      }
+    }
+
+    if (fullText.trim()) {
+      return { ok: true, text: fullText, quota: streamQuota, model: streamModel };
+    }
+    return { ok: false, status: 502, error: "Respons stream kosong" };
   }
 
   async function fetchWithTimeout(url, options, timeoutMs) {
@@ -231,41 +302,11 @@ window.LenteraEngine = (function () {
       };
     }
 
-    var reader = res.body.getReader();
-    var decoder = new TextDecoder("utf-8");
-    var buf = "";
-    var fullText = "";
-
-    try {
-      while (true) {
-        var step = await reader.read();
-        if (step.done) break;
-        buf += decoder.decode(step.value, { stream: true });
-        var lines = buf.split(/\r?\n/);
-        buf = lines.pop() || "";
-        for (var i = 0; i < lines.length; i++) {
-          var ln = lines[i].trim();
-          if (!ln.startsWith("data:")) continue;
-          var jsonStr = ln.slice(5).trim();
-          if (!jsonStr || jsonStr === "[DONE]") continue;
-          try {
-            var parsed = JSON.parse(jsonStr);
-            var piece = extractTextFromResponse(parsed);
-            if (piece) {
-              fullText += piece;
-              if (typeof onChunk === "function") onChunk(cleanOutputText(fullText));
-            }
-          } catch (parseErr) {}
-        }
-      }
-    } catch (readErr) {
-      if (!fullText) return { ok: false, status: 502, error: readErr.message || "Stream terputus" };
+    var streamed = await consumeSseResponse(res, onChunk, model);
+    if (streamed.ok) {
+      return { ok: true, text: streamed.text, model: model, kind: kind };
     }
-
-    if (fullText.trim()) {
-      return { ok: true, text: fullText, model: model, kind: kind };
-    }
-    return { ok: false, status: 502, error: "Respons stream kosong" };
+    return { ok: false, status: streamed.status || 502, error: streamed.error || "Respons stream kosong" };
   }
 
   async function trySingleTarget(kind, model, requestBody, apiKey) {
@@ -306,9 +347,10 @@ window.LenteraEngine = (function () {
     return { ok: false, status: res.status, error: msg };
   }
 
-  async function discoverAvailableStudioModels(apiKey) {
+  async function discoverAvailableStudioModels(apiKey, skipModels) {
     if (Array.isArray(discoveredModels)) return discoveredModels;
     discoveredModels = [];
+    var skipSet = Array.isArray(skipModels) ? skipModels : [];
     try {
       var url = "https://generativelanguage.googleapis.com/v1beta/models?key=" + encodeURIComponent(apiKey);
       var res = await fetchWithTimeout(url, {}, 7000);
@@ -318,15 +360,18 @@ window.LenteraEngine = (function () {
       var scored = [];
       list.forEach(function (m) {
         var name = String(m.name || "").replace(/^models\//, "");
+        if (skipSet.indexOf(name) !== -1) return;
         var methods = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
         if (methods.indexOf("generateContent") === -1) return;
         if (!/^gemini-/i.test(name)) return;
-        if (/embedding|imagen|veo|tts|audio|live|aqa|robotics|computer-use|2\.0/i.test(name)) return;
+        if (/embedding|imagen|image|nano-banana|omni|veo|tts|audio|live|aqa|robotics|computer-use|customtools|2\.0/i.test(name)) return;
         var priority = 10;
         if (/flash-lite/i.test(name)) priority -= 6;
-        else if (/flash/i.test(name)) priority -= 5;
-        if (/2\.5/i.test(name)) priority -= 3;
+        else if (/flash/i.test(name)) priority -= 4;
+        if (/3\.5/i.test(name)) priority -= 3;
         else if (/3\./i.test(name) || /3-/i.test(name)) priority -= 2;
+        else if (/2\.5/i.test(name)) priority -= 1;
+        if (/preview/i.test(name)) priority += 1;
         scored.push({ name: name, priority: priority });
       });
       scored.sort(function (a, b) { return a.priority - b.priority; });
@@ -345,6 +390,7 @@ window.LenteraEngine = (function () {
     if (!models.length) models = DEFAULT_MODELS.slice();
 
     var kinds = getEndpointKindsForKey(apiKey);
+    var disabledKinds = Object.create(null);
     var errors = [];
     var wantStream = typeof onChunk === "function";
 
@@ -366,6 +412,7 @@ window.LenteraEngine = (function () {
       var model = models[i];
       for (var k = 0; k < kinds.length; k++) {
         var kind = kinds[k];
+        if (disabledKinds[kind]) continue;
         var attempt = wantStream
           ? await tryStreamTarget(kind, model, requestBody, apiKey, onChunk)
           : await trySingleTarget(kind, model, requestBody, apiKey);
@@ -378,25 +425,31 @@ window.LenteraEngine = (function () {
           return { text: attempt.text, quota: null, model: model };
         }
         errors.push({ kind: kind, model: model, status: attempt.status, error: attempt.error });
+        if (attempt.status === 403 && /has not been used in project|is disabled/i.test(attempt.error || "")) {
+          disabledKinds[kind] = true;
+        }
         if (attempt.status === 401 || /API key not valid/i.test(attempt.error)) {
           break;
         }
       }
     }
 
-    var liveModels = await discoverAvailableStudioModels(apiKey);
+    var liveModels = await discoverAvailableStudioModels(apiKey, models);
     for (var d = 0; d < liveModels.length; d++) {
       var dm = liveModels[d];
       if (models.indexOf(dm) !== -1) continue;
-      for (var dk = 0; dk < kinds.length; dk++) {
-        var dAttempt = await trySingleTarget(kinds[dk], dm, requestBody, apiKey);
-        if (dAttempt.ok) {
-          savePreferredTarget({ kind: kinds[dk], model: dm });
-          consecutiveFailures = 0;
-          return { text: dAttempt.text, quota: null, model: dm };
-        }
-        errors.push({ kind: kinds[dk], model: dm, status: dAttempt.status, error: dAttempt.error });
+      var dAttempt = wantStream
+        ? await tryStreamTarget("studio", dm, requestBody, apiKey, onChunk)
+        : await trySingleTarget("studio", dm, requestBody, apiKey);
+      if (!dAttempt.ok && wantStream && dAttempt.status !== 0 && dAttempt.status !== 401 && dAttempt.status !== 403 && dAttempt.status !== 404) {
+        dAttempt = await trySingleTarget("studio", dm, requestBody, apiKey);
       }
+      if (dAttempt.ok) {
+        savePreferredTarget({ kind: "studio", model: dm });
+        consecutiveFailures = 0;
+        return { text: dAttempt.text, quota: null, model: dm };
+      }
+      errors.push({ kind: "studio", model: dm, status: dAttempt.status, error: dAttempt.error });
     }
 
     var meaningful = errors.find(function (e) { return e.status === 401 || e.status === 403 || e.status === 429; })
@@ -409,6 +462,29 @@ window.LenteraEngine = (function () {
       : " Periksa kembali LOCAL_GEMINI_API_KEY di js/env.js.";
 
     throw new Error("Uji lokal Gemini gagal (" + detail + ")." + hint);
+  }
+
+  async function postToProxy(proxyUrl, idToken, model, payload, streamMode) {
+    return await fetchWithTimeout(proxyUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + idToken
+      },
+      body: JSON.stringify({
+        model: model,
+        stream: Boolean(streamMode),
+        payload: payload
+      })
+    }, 26000);
+  }
+
+  function buildProxyError(status, data) {
+    var err = new Error((data && data.error) || ("Kendala peladen HTTP " + status + "."));
+    err.status = status;
+    err.code = (data && data.code) || "";
+    err.quota = (data && data.quota) || null;
+    return err;
   }
 
   async function callBackend(requestBody, idToken, onChunk) {
@@ -431,21 +507,47 @@ window.LenteraEngine = (function () {
       throw new Error((STR && STR.chat && STR.chat.needGoogle) || "Masuk dengan akun Google diperlukan.");
     }
 
-    var preferredModel = (Array.isArray(CFG.ENGINE_MODELS) && CFG.ENGINE_MODELS[0]) || "gemini-3.5-flash-lite";
+    var preferredModel = (Array.isArray(CFG.ENGINE_MODELS) && CFG.ENGINE_MODELS[0]) || "gemini-2.5-flash-lite";
+    var isJsonRequest = Boolean(requestBody && requestBody.generationConfig && requestBody.generationConfig.responseMimeType === "application/json");
+    var wantStream = typeof onChunk === "function" && !isJsonRequest;
+    var preparedPayload = buildFastPayload(requestBody, "studio", preferredModel);
 
     var res;
+    if (wantStream) {
+      try {
+        res = await postToProxy(proxyUrl, idToken, preferredModel, preparedPayload, true);
+        var contentType = String(res.headers.get("Content-Type") || "").toLowerCase();
+        if (res.ok && contentType.indexOf("text/event-stream") !== -1 && res.body && typeof res.body.getReader === "function") {
+          var streamOutcome = await consumeSseResponse(res, onChunk, preferredModel);
+          if (streamOutcome.ok) {
+            consecutiveFailures = 0;
+            return {
+              text: streamOutcome.text,
+              quota: streamOutcome.quota || lastQuota,
+              model: streamOutcome.model || preferredModel
+            };
+          }
+        } else if (res.ok) {
+          var streamJson = await res.json().catch(function () { return {}; });
+          if (streamJson && streamJson.quota) lastQuota = streamJson.quota;
+          if (streamJson && streamJson.text) {
+            consecutiveFailures = 0;
+            return { text: streamJson.text, quota: streamJson.quota || null, model: streamJson.model || preferredModel };
+          }
+        } else {
+          var streamErrData = await res.json().catch(function () { return {}; });
+          if (streamErrData && streamErrData.quota) lastQuota = streamErrData.quota;
+          if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 413 || res.status === 429) {
+            throw buildProxyError(res.status, streamErrData);
+          }
+        }
+      } catch (streamErr) {
+        if (streamErr && streamErr.status) throw streamErr;
+      }
+    }
+
     try {
-      res = await fetchWithTimeout(proxyUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": "Bearer " + idToken
-        },
-        body: JSON.stringify({
-          model: preferredModel,
-          payload: buildFastPayload(requestBody, "studio", preferredModel)
-        })
-      }, 26000);
+      res = await postToProxy(proxyUrl, idToken, preferredModel, preparedPayload, false);
     } catch (netErr) {
       consecutiveFailures += 1;
       if (consecutiveFailures >= 4) circuitOpenUntil = Date.now() + 10000;
@@ -460,11 +562,7 @@ window.LenteraEngine = (function () {
         consecutiveFailures += 1;
         if (consecutiveFailures >= 4) circuitOpenUntil = Date.now() + 10000;
       }
-      var err = new Error(data.error || ("Kendala peladen HTTP " + res.status + "."));
-      err.status = res.status;
-      err.code = data.code || "";
-      err.quota = data.quota || null;
-      throw err;
+      throw buildProxyError(res.status, data);
     }
 
     if (!data.text) {
@@ -597,39 +695,33 @@ window.LenteraEngine = (function () {
     }
 
     var batchKey = String((opts && opts.batchKey) || "single");
+    var sessionNonce = String((opts && opts.nonce) || (Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8)));
     var onlyMcq = Boolean(opts && opts.onlyMcq);
     var questionTypes = onlyMcq ? '"mcq"|"tf"' : '"mcq"|"tf"|"arrange"|"guess"';
     var avoidPrompts = Array.isArray(opts && opts.avoidPrompts) ? opts.avoidPrompts : [];
-    var cacheKey = "qgen:indonesia:" + difficulty + ":" + count + ":" + (onlyMcq ? "mcq" : "mixed") + ":" + batchKey;
-    var cached = getCached(cacheKey);
-    if (cached) return { items: cached.slice(), usedFallback: false };
+    var subtopicFocus = String((opts && opts.subtopicFocus) || "ejaan EYD V, tanda baca, kata baku KBBI, imbuhan, kata serapan, dan kalimat efektif");
 
-    var langRule = "Tulis seluruh soal, opsi, dan penjelasan dalam Bahasa Indonesia baku sesuai EYD V.";
     var typeRule = onlyMcq
-      ? "Gunakan hanya tipe mcq atau tf. Untuk mcq gunakan tepat 4 opsi; untuk tf gunakan tepat 2 opsi Benar/Salah."
-      : "Gunakan tipe mcq, tf, arrange, atau guess sesuai bentuk soal.";
-    var extraRule = "Jangan gunakan sintaks LaTeX mentah; tulis contoh dan istilah kebahasaan dengan jelas. Gunakan konteks EYD V dan KBBI tanpa mengarang rujukan.";
-    var sourceBlock = "Materi: Bahasa Indonesia. Tingkat kesulitan: " + difficulty + ". Fokus pada ejaan, tanda baca, kata baku, bentuk kata, kalimat efektif, dan kaidah kebahasaan.";
-
+      ? "Gunakan hanya tipe mcq (4 opsi) atau tf (2 opsi Benar/Salah)."
+      : "Gunakan tipe mcq, tf, arrange, atau guess secara bervariasi.";
     var prompt = [
-      "Buat tepat " + count + " butir soal edukatif Bahasa Indonesia yang akurat, relevan, dan variatif.",
-      "Batch identitas: " + batchKey + ". Buat variasi soal yang berbeda dari batch lain.",
-      avoidPrompts.length ? ("Hindari pengulangan pokok pertanyaan berikut: " + avoidPrompts.slice(-30).join(" | ")) : "Hindari soal yang mengulang gagasan yang sama.",
-      sourceBlock,
-      langRule,
-      typeRule,
-      extraRule,
-      "Setiap soal MCQ wajib punya 4 opsi berbeda dengan tepat 1 jawaban benar (index 0..3) dan penjelasan singkat.",
-      "Balas HANYA array JSON valid tanpa teks tambahan atau markdown.",
-      'Skema: [{"type":' + questionTypes + ',"difficulty":"' + difficulty + '","topic":"Bahasa Indonesia","prompt":"pertanyaan","options":["A","B","C","D"],"answer":0,"steps":["langkah1","langkah2","langkah3"],"answerText":"jawaban","hint":"petunjuk","explanation":"penjelasan"}]'
+      "Buat tepat " + count + " soal BARU & ORISINAL Bahasa Indonesia (EYD V & KBBI), tingkat: " + difficulty + ".",
+      "Entropi acak sesi (" + sessionNonce + " | batch " + batchKey + "): pilih contoh kata, kalimat, dan konteks baru yang tidak klise.",
+      "Fokus materi wajib pada batch ini: " + subtopicFocus + ".",
+      avoidPrompts.length ? ("Hindari pokok soal ini: " + avoidPrompts.slice(-25).join(" | ")) : "Pastikan seluruh butir soal berbeda konteks dan tidak berulang.",
+      typeRule + " Jangan pakai sintaks LaTeX.",
+      "Untuk soal mcq dan tf, wajib isi \"steps\": [] (array kosong). Batasi \"explanation\" maksimal 1 kalimat singkat.",
+      "Balas HANYA array JSON valid tanpa markdown.",
+      'Skema: [{"type":' + questionTypes + ',"difficulty":"' + difficulty + '","topic":"' + subtopicFocus.split(",")[0] + '","prompt":"pertanyaan","options":["A","B","C","D"],"answer":0,"steps":[],"answerText":"jawaban","hint":"petunjuk","explanation":"1 kalimat singkat"}]'
     ].join("\n");
 
+    var lastErr = null;
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         var res = await enqueue(function () {
           return callBackend({
             contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.5, maxOutputTokens: 4096, responseMimeType: "application/json" }
+            generationConfig: { temperature: 0.82, maxOutputTokens: 3072, responseMimeType: "application/json" }
           }, idToken);
         });
         var rawArr = extractJsonArray(res.text);
@@ -639,68 +731,123 @@ window.LenteraEngine = (function () {
           })
           .filter(Boolean);
 
-        if (valid.length === count) {
-          setCached(cacheKey, valid);
-          return { items: valid, usedFallback: false, quota: res.quota || null };
+        if (valid.length > 0) {
+          var accepted = valid.slice(0, count);
+          return { items: accepted, usedFallback: false, quota: res.quota || null };
         }
       } catch (err) {
-        if (attempt === 1) return { items: [], usedFallback: true };
+        lastErr = err;
+        if (err && (err.status === 401 || err.status === 403 || err.status === 429)) {
+          break;
+        }
       }
     }
 
-    return { items: [], usedFallback: true };
+    return { items: [], usedFallback: true, error: lastErr };
+  }
+
+  function normalizePromptKey(prompt) {
+    return String(prompt || "").toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g, " ").trim();
+  }
+
+  function shuffleTopicRotation(list, seedText) {
+    var copy = list.slice();
+    var h = 2166136261 >>> 0;
+    for (var i = 0; i < seedText.length; i++) {
+      h ^= seedText.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    for (var j = copy.length - 1; j > 0; j--) {
+      h = (Math.imul(h ^ (h >>> 15), 2246822507) + 3266489909) >>> 0;
+      var k = h % (j + 1);
+      var tmp = copy[j];
+      copy[j] = copy[k];
+      copy[k] = tmp;
+    }
+    return copy;
   }
 
   async function generateQuestionsBatched(opts, idToken) {
     var total = Math.max(1, Math.min(100, Math.floor(Number(opts && opts.count) || 1)));
     var batchCount = Math.ceil(total / 10);
+    var seed = String((opts && opts.seed) || Date.now());
+    var sessionEntropy = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 9);
+    var rotatedTopics = shuffleTopicRotation(BATCH_SUBTOPICS, seed + ":" + sessionEntropy);
+    var batchTasks = [];
+
+    for (var batchIndex = 0; batchIndex < batchCount; batchIndex++) {
+      (function (idx) {
+        var batchSize = idx === batchCount - 1 ? (total - idx * 10) : 10;
+        var subtopicFocus = rotatedTopics[idx % rotatedTopics.length];
+        var batchNonce = sessionEntropy + "-b" + (idx + 1) + "-" + Math.random().toString(36).slice(2, 6);
+        batchTasks.push((async function () {
+          try {
+            var batchResult = await generateQuestions({
+              subject: "indonesia",
+              difficulty: opts && opts.difficulty,
+              count: batchSize,
+              onlyMcq: Boolean(opts && opts.onlyMcq),
+              batchKey: String(idx + 1) + "-of-" + batchCount + "-" + seed,
+              nonce: batchNonce,
+              subtopicFocus: subtopicFocus
+            }, idToken);
+            return {
+              items: (batchResult && Array.isArray(batchResult.items)) ? batchResult.items : [],
+              quota: batchResult ? batchResult.quota : null,
+              error: batchResult && batchResult.error ? batchResult.error : null
+            };
+          } catch (err) {
+            return { items: [], quota: null, error: err };
+          }
+        })());
+      })(batchIndex);
+    }
+
+    var results = await Promise.all(batchTasks);
     var combined = [];
     var seen = Object.create(null);
     var quota = null;
-    for (var batchIndex = 0; batchIndex < batchCount; batchIndex++) {
-      var batchSize = Math.min(10, total - combined.length);
-      var batchItems = null;
-      var lastBatchError = null;
-      for (var batchAttempt = 0; batchAttempt < 2; batchAttempt++) {
-        try {
-          var batchResult = await generateQuestions({
-            subject: "indonesia",
-            difficulty: opts && opts.difficulty,
-            count: batchSize,
-            onlyMcq: Boolean(opts && opts.onlyMcq),
-            batchKey: String(batchIndex + 1) + "-of-" + batchCount + "-" + String(opts && opts.seed || "") + "-retry-" + batchAttempt,
-            avoidPrompts: combined.map(function (item) { return item.prompt; })
-          }, idToken);
-          var candidateItems = batchResult && Array.isArray(batchResult.items) ? batchResult.items : [];
-          if (candidateItems.length !== batchSize) throw new Error("Batch " + (batchIndex + 1) + " hanya menghasilkan " + candidateItems.length + " dari " + batchSize + " soal valid.");
-          var localSeen = Object.create(null);
-          var checked = candidateItems.map(function (item) {
-            var validated = window.LenteraContent && window.LenteraContent.validateItem(item);
-            if (!validated) throw new Error("Struktur soal pada batch " + (batchIndex + 1) + " tidak valid.");
-            var key = validated.prompt.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g, " ").trim();
-            if (seen[key] || localSeen[key]) throw new Error("Ditemukan soal duplikat pada batch " + (batchIndex + 1) + ".");
-            localSeen[key] = true;
-            return validated;
-          });
-          batchItems = checked;
-          quota = batchResult.quota || quota;
-          break;
-        } catch (batchError) {
-          lastBatchError = batchError;
-        }
-      }
-      if (!batchItems) {
-        var finalBatchError = new Error(lastBatchError ? lastBatchError.message : "Batch " + (batchIndex + 1) + " gagal dibuat.");
-        finalBatchError.batchIndex = batchIndex;
-        throw finalBatchError;
-      }
-      batchItems.forEach(function (item) {
-        var key = item.prompt.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f]+/g, " ").trim();
+    var firstError = null;
+
+    function pushValidated(list) {
+      for (var j = 0; j < list.length && combined.length < total; j++) {
+        var validated = window.LenteraContent ? window.LenteraContent.validateItem(list[j]) : list[j];
+        if (!validated) continue;
+        var key = normalizePromptKey(validated.prompt);
+        if (!key || seen[key]) continue;
         seen[key] = true;
-        combined.push(item);
-      });
+        combined.push(validated);
+      }
     }
-    if (combined.length !== total) throw new Error("Jumlah soal belum lengkap: " + combined.length + "/" + total + ".");
+
+    for (var r = 0; r < results.length; r++) {
+      var res = results[r];
+      if (res.quota) quota = res.quota;
+      if (res.error && !firstError) firstError = res.error;
+      pushValidated(res.items);
+    }
+
+    // Jika masih kurang karena filter duplikat/validasi, lakukan 1 permintaan tambahan murni AI (tanpa mencampur bank statis).
+    if (combined.length > 0 && combined.length < total) {
+      var missing = Math.min(10, total - combined.length);
+      var topUpRes = await generateQuestions({
+        subject: "indonesia",
+        difficulty: opts && opts.difficulty,
+        count: missing,
+        onlyMcq: Boolean(opts && opts.onlyMcq),
+        batchKey: "topup-" + seed,
+        nonce: sessionEntropy + "-topup-" + Math.random().toString(36).slice(2, 6),
+        subtopicFocus: rotatedTopics[(batchCount) % rotatedTopics.length],
+        avoidPrompts: combined.map(function (it) { return it.prompt; })
+      }, idToken);
+      if (topUpRes && Array.isArray(topUpRes.items)) pushValidated(topUpRes.items);
+      if (topUpRes && topUpRes.quota) quota = topUpRes.quota;
+    }
+
+    if (combined.length < total) {
+      throw firstError || new Error("Soal AI belum lengkap (" + combined.length + "/" + total + ").");
+    }
+
     return { items: combined, usedFallback: false, quota: quota };
   }
 

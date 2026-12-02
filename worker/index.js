@@ -10,17 +10,16 @@
 
 const GOOGLE_JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const MAX_BODY_BYTES = 65536; // 64 KB
-const MODEL_WHITELIST = [ 
-  "gemini-3.8-flash",
-  "gemini-3.6-flash",
-  "gemini-3.5-flash-lite",
+const BLOCK_STATUS_CACHE_TTL_MS = 90000;
+const MODEL_WHITELIST = [
   "gemini-2.5-flash-lite",
-   "gemini-2.5-flash"
+  "gemini-2.5-flash"
 ];
 
 let cachedJwks = null;
 let jwksExpiresAt = 0;
 const memoryQuotaFallback = new Map();
+const blockStatusCache = new Map();
 
 function parseAllowedOrigins(env) {
   return String(env.ALLOWED_ORIGIN || "")
@@ -152,21 +151,42 @@ async function verifyFirebaseIdToken(token, projectId) {
 }
 
 async function checkUserBlockedInFirestore(projectId, uid, idToken) {
+  const cacheKey = `${projectId}:${uid}`;
+  const now = Date.now();
+  const cached = blockStatusCache.get(cacheKey);
+  if (cached && now < cached.expiresAt) {
+    return { isBlocked: cached.isBlocked, blockReason: cached.blockReason };
+  }
+
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${idToken}` }
   });
+  let status;
   if (res.status === 404) {
-    return { isBlocked: false, blockReason: "" };
-  }
-  if (!res.ok) {
+    status = { isBlocked: false, blockReason: "" };
+  } else if (!res.ok) {
     throw new Error("Gagal memeriksa status akun. Silakan coba beberapa saat lagi.");
+  } else {
+    const doc = await res.json();
+    const fields = doc.fields || {};
+    const isBlocked = Boolean(fields.isBlocked && fields.isBlocked.booleanValue === true);
+    const blockReason = (fields.blockReason && fields.blockReason.stringValue) || "";
+    status = { isBlocked, blockReason };
   }
-  const doc = await res.json();
-  const fields = doc.fields || {};
-  const isBlocked = Boolean(fields.isBlocked && fields.isBlocked.booleanValue === true);
-  const blockReason = (fields.blockReason && fields.blockReason.stringValue) || "";
-  return { isBlocked, blockReason };
+
+  if (blockStatusCache.size >= 2000) {
+    for (const [k, v] of blockStatusCache) {
+      if (now >= v.expiresAt) blockStatusCache.delete(k);
+    }
+    if (blockStatusCache.size >= 2000) blockStatusCache.clear();
+  }
+  blockStatusCache.set(cacheKey, {
+    isBlocked: status.isBlocked,
+    blockReason: status.blockReason,
+    expiresAt: now + BLOCK_STATUS_CACHE_TTL_MS
+  });
+  return status;
 }
 
 async function enforceHourlyQuota(env, uid) {
@@ -222,54 +242,204 @@ function buildPlainCompatiblePayload(payload) {
   return { contents, generationConfig: genCfg };
 }
 
+function preparePayloadForModel(payload, model) {
+  const genCfg = { ...(payload?.generationConfig || {}) };
+  if (/^gemini-2\.5-/i.test(model)) {
+    genCfg.thinkingConfig = { thinkingBudget: 0 };
+  }
+  return {
+    ...payload,
+    generationConfig: genCfg
+  };
+}
+
+function buildGeminiEndpoints(apiKey, model, streamMode) {
+  const encModel = encodeURIComponent(model);
+  const encKey = encodeURIComponent(apiKey);
+  const isVertexKey = String(apiKey || "").startsWith("AQ.");
+  const action = streamMode ? ":streamGenerateContent?alt=sse" : ":generateContent";
+  const sep = streamMode ? "&" : "?";
+
+  if (isVertexKey) {
+    return [
+      {
+        url: `https://aiplatform.googleapis.com/v1/publishers/google/models/${encModel}${action}${sep}key=${encKey}`,
+        headers: { "Content-Type": "application/json" }
+      },
+      {
+        url: `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/${encModel}${action}${sep}key=${encKey}`,
+        headers: { "Content-Type": "application/json" }
+      },
+      {
+        url: `https://generativelanguage.googleapis.com/v1beta/models/${encModel}${action}${sep}key=${encKey}`,
+        headers: { "Content-Type": "application/json" }
+      }
+    ];
+  }
+
+  return [
+    {
+      url: `https://generativelanguage.googleapis.com/v1beta/models/${encModel}${action}`,
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey }
+    }
+  ];
+}
+
+function extractGeminiPartsText(data, trimResult = true) {
+  const parts = data?.candidates?.[0]?.content?.parts || [];
+  const joiner = trimResult ? "\n" : "";
+  const raw = parts
+    .filter((p) => p && typeof p.text === "string" && !p.thought)
+    .map((p) => p.text)
+    .join(joiner);
+  if (raw) return trimResult ? raw.trim() : raw;
+  const fallback = parts[0]?.text || "";
+  return trimResult ? fallback.trim() : fallback;
+}
+
+async function fetchGeminiEndpoint(ep, modelPayload) {
+  let res = await fetch(ep.url, {
+    method: "POST",
+    headers: ep.headers,
+    body: JSON.stringify(modelPayload)
+  });
+
+  if (res.status === 400) {
+    res = await fetch(ep.url, {
+      method: "POST",
+      headers: ep.headers,
+      body: JSON.stringify(buildPlainCompatiblePayload(modelPayload))
+    });
+  }
+  return res;
+}
+
+function parseSseDataLines(chunkText, state) {
+  state.buf += chunkText;
+  const lines = state.buf.split(/\r?\n/);
+  state.buf = lines.pop() || "";
+  const pieces = [];
+  for (const rawLine of lines) {
+    const ln = rawLine.trim();
+    if (!ln.startsWith("data:")) continue;
+    const jsonStr = ln.slice(5).trim();
+    if (!jsonStr || jsonStr === "[DONE]") continue;
+    try {
+      const parsed = JSON.parse(jsonStr);
+      const piece = extractGeminiPartsText(parsed, false);
+      if (piece) pieces.push(piece);
+    } catch {
+      // Abaikan potongan JSON parsial di batas chunk
+    }
+  }
+  return pieces;
+}
+
+async function callGeminiStreamWithFallback(apiKey, candidates, payload, quota) {
+  const retryableStatuses = new Set([400, 401, 403, 404, 429, 503]);
+
+  for (const model of candidates) {
+    const modelPayload = preparePayloadForModel(payload, model);
+    const endpoints = buildGeminiEndpoints(apiKey, model, true);
+
+    for (const ep of endpoints) {
+      let res;
+      try {
+        res = await fetchGeminiEndpoint(ep, modelPayload);
+      } catch {
+        continue;
+      }
+
+      if (!res.ok || !res.body) {
+        if (retryableStatuses.has(res.status)) continue;
+        break;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      const encoder = new TextEncoder();
+      const sseState = { buf: "" };
+      let firstPieces = [];
+      let streamFailed = false;
+
+      try {
+        while (firstPieces.length === 0) {
+          const step = await reader.read();
+          if (step.done) {
+            firstPieces = parseSseDataLines("\n", sseState);
+            break;
+          }
+          const decoded = decoder.decode(step.value, { stream: true });
+          firstPieces = parseSseDataLines(decoded, sseState);
+        }
+      } catch {
+        streamFailed = true;
+      }
+
+      if (streamFailed || firstPieces.length === 0) {
+        reader.cancel().catch(() => {});
+        continue;
+      }
+
+      let finished = false;
+      const stream = new ReadableStream({
+        start(controller) {
+          const initialPayload = { text: firstPieces.join(""), model, quota };
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(initialPayload)}\n\n`));
+        },
+        async pull(controller) {
+          if (finished) return;
+          try {
+            while (true) {
+              const step = await reader.read();
+              if (step.done) {
+                finished = true;
+                const tailPieces = parseSseDataLines(decoder.decode() + "\n", sseState);
+                if (tailPieces.length > 0) {
+                  controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text: tailPieces.join("") })}\n\n`));
+                }
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ done: true, model, quota })}\n\n`));
+                controller.close();
+                return;
+              }
+              const decoded = decoder.decode(step.value, { stream: true });
+              const pieces = parseSseDataLines(decoded, sseState);
+              if (pieces.length > 0) {
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text: pieces.join("") })}\n\n`));
+                return;
+              }
+            }
+          } catch (err) {
+            finished = true;
+            controller.error(err);
+          }
+        },
+        cancel() {
+          finished = true;
+          reader.cancel().catch(() => {});
+        }
+      });
+
+      return { ok: true, model, stream };
+    }
+  }
+
+  return { ok: false };
+}
+
 async function callGeminiWithFallback(apiKey, candidates, payload) {
   let lastStatus = 500;
   let lastMessage = "Layanan sedang sibuk. Silakan coba lagi sebentar.";
 
-  const isVertexKey = String(apiKey || "").startsWith("AQ.");
   for (const model of candidates) {
-    const endpoints = isVertexKey
-      ? [
-          {
-            url: `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-            headers: { "Content-Type": "application/json" }
-          },
-          {
-            url: `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-            headers: { "Content-Type": "application/json" }
-          },
-          {
-            url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-            headers: { "Content-Type": "application/json" }
-          }
-        ]
-      : [
-          {
-            url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-            headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey }
-          }
-        ];
+    const modelPayload = preparePayloadForModel(payload, model);
+    const endpoints = buildGeminiEndpoints(apiKey, model, false);
 
     for (const ep of endpoints) {
-      let res = await fetch(ep.url, {
-        method: "POST",
-        headers: ep.headers,
-        body: JSON.stringify(payload)
-      });
-
-      if (res.status === 400) {
-        res = await fetch(ep.url, {
-          method: "POST",
-          headers: ep.headers,
-          body: JSON.stringify(buildPlainCompatiblePayload(payload))
-        });
-      }
-
+      const res = await fetchGeminiEndpoint(ep, modelPayload);
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const parts = data?.candidates?.[0]?.content?.parts || [];
-        const text = parts.filter((p) => p && typeof p.text === "string" && !p.thought).map((p) => p.text).join("\n").trim()
-          || (parts[0]?.text || "");
+        const text = extractGeminiPartsText(data, true);
         if (text) {
           return { ok: true, model, text };
         }
@@ -377,6 +547,24 @@ export default {
     }
 
     const candidates = buildModelCandidates(body.model, env);
+    const isJsonRequest = body.payload?.generationConfig?.responseMimeType === "application/json";
+    const wantStream = Boolean(body.stream) && !isJsonRequest;
+
+    if (wantStream) {
+      const streamResult = await callGeminiStreamWithFallback(env.GEMINI_API_KEY, candidates, body.payload, quota);
+      if (streamResult.ok) {
+        return new Response(streamResult.stream, {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive"
+          }
+        });
+      }
+    }
+
     const result = await callGeminiWithFallback(env.GEMINI_API_KEY, candidates, body.payload);
 
     if (!result.ok) {

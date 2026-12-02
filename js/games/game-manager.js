@@ -72,14 +72,22 @@ window.LenteraGameManager = (function () {
   // DOM
   var elSetup, elStage, elModStage, elResult;
   var elGameWrap, elGameCards, elGameDots, elGamePrev, elGameNext;
-  var elPlayerGroup, elPlayerSlider, elPlayerNumber, elPlayerModeNote, elPlayModeGroup, elModeButtons;
-  var elStageSlider, elStageNumber, elQPerStageGroup, elQPerStageCards, elHostModeGroup, elHostMode;
+  var elPlayerGroup, elPlayerNumber, elPlayerDec, elPlayerInc, elPlayerPresets, elPlayerModeNote, elPlayModeGroup, elModeButtons;
+  var elStageNumber, elStageDec, elStageInc, elStagePresets, elQPerStageGroup, elQPerStageCards, elHostModeGroup, elHostMode;
   var elDynamicSettings, elDifficultyGroup;
   var elBestBadge, elStartBtn, elStatusMsg;
   var elMount, elStageTitle, elHudProgress, elHudTimer, elHudScore, elHudCombo;
   var elMuteBtn, elPauseBtn, elExitBtn;
   var elResultTitle, elResultScore, elResultSummary, elResultCorrect, elResultWrong, elResultExtraLabel, elResultExtraVal;
   var elCharWrap, elCharStage, elCharTrack, elCharPrev, elCharNext, elCharDots, elCoinsBadge;
+
+  var ICON_SOUND_ON = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+  var ICON_SOUND_OFF = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
+  var ICON_PAUSE = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
+  var ICON_PLAY = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>';
+  var ICON_EXIT = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>';
+  var exitConfirmTimer = 0;
+  var exitConfirmPending = false;
 
   function getMaxPlayersLimit() { return (CFG && CFG.MAX_PLAYERS_LIMIT) || 50; }
   function getMinStages() { return (CFG && CFG.MIN_STAGES) || 3; }
@@ -123,8 +131,38 @@ window.LenteraGameManager = (function () {
   }
 
   /* ------------------------------------------------------------------ */
-  /* VALIDASI JUMLAH PEMAIN & STAGE                                      */
+  /* VALIDASI JUMLAH PEMAIN & STAGE (STEPPER + PRESET PIL)               */
   /* ------------------------------------------------------------------ */
+  function syncPlayerStepperUI(val, enabled) {
+    var limit = getMaxPlayersLimit();
+    if (elPlayerDec) elPlayerDec.disabled = !enabled || val <= 2;
+    if (elPlayerInc) elPlayerInc.disabled = !enabled || val >= limit;
+    if (elPlayerPresets) {
+      Array.prototype.forEach.call(elPlayerPresets.querySelectorAll("[data-player-preset]"), function (b) {
+        var pv = Number(b.getAttribute("data-player-preset"));
+        var on = enabled && pv === val;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+        b.disabled = !enabled;
+      });
+    }
+  }
+
+  function syncStageStepperUI(val) {
+    var minS = getMinStages();
+    var maxS = getMaxStages();
+    if (elStageDec) elStageDec.disabled = val <= minS;
+    if (elStageInc) elStageInc.disabled = val >= maxS;
+    if (elStagePresets) {
+      Array.prototype.forEach.call(elStagePresets.querySelectorAll("[data-stage-preset]"), function (b) {
+        var pv = Number(b.getAttribute("data-stage-preset"));
+        var on = pv === val;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+    }
+  }
+
   function sanitizePlayerCount(rawVal, showWarn) {
     var limit = getMaxPlayersLimit();
     var str = String(rawVal === null || typeof rawVal === "undefined" ? "" : rawVal).trim();
@@ -142,7 +180,6 @@ window.LenteraGameManager = (function () {
     if (val < 1) { val = 1; corrected = true; }
     if (val > limit) { val = limit; corrected = true; }
 
-    if (elPlayerSlider) elPlayerSlider.value = String(val);
     if (elPlayerNumber) elPlayerNumber.value = String(val);
     updateModeHints(val);
 
@@ -168,8 +205,8 @@ window.LenteraGameManager = (function () {
     if (val < minS) { val = minS; corrected = true; }
     if (val > maxS) { val = maxS; corrected = true; }
 
-    if (elStageSlider) elStageSlider.value = String(val);
     if (elStageNumber) elStageNumber.value = String(val);
+    syncStageStepperUI(val);
 
     if (corrected && showWarn) notify("Jumlah stage harus bilangan bulat antara " + minS + " sampai " + maxS + ".", "info");
     return val;
@@ -190,14 +227,14 @@ window.LenteraGameManager = (function () {
     var friends = Boolean(profile.multiplayer) && playMode === "friends";
 
     var minPlayers = friends ? 2 : 1;
-    if (elPlayerSlider) elPlayerSlider.min = String(minPlayers);
     if (elPlayerNumber) elPlayerNumber.min = String(minPlayers);
-    if (friends && players < 2) players = 2;
+    if (friends && players < 2) players = 4;
     if (!friends) players = 1;
-    if (elPlayerNumber) elPlayerNumber.value = String(players);
-    if (elPlayerSlider) elPlayerSlider.value = String(players);
-    if (elPlayerSlider) elPlayerSlider.disabled = !friends;
-    if (elPlayerNumber) elPlayerNumber.disabled = !friends;
+    if (elPlayerNumber) {
+      elPlayerNumber.value = String(players);
+      elPlayerNumber.disabled = !friends;
+    }
+    syncPlayerStepperUI(players, friends);
 
     if (elPlayerGroup) elPlayerGroup.classList.toggle("hidden", !friends);
     if (elHostModeGroup) elHostModeGroup.classList.toggle("hidden", !friends || !profile.hostMode);
@@ -503,31 +540,32 @@ window.LenteraGameManager = (function () {
   /* ------------------------------------------------------------------ */
   /* CAROUSEL KARAKTER 3D                                                */
   /* ------------------------------------------------------------------ */
-  var CHAR_CANVAS_W = 64;
-  var CHAR_CANVAS_H = 72;
+  var CHAR_CANVAS_W = 76;
+  var CHAR_CANVAS_H = 84;
   var charCenter = 0;
   var charTiles = [];
   var spriteRaf = 0;
-  var spriteTimer = 0;
   var swallowClickUntil = 0;
   var charObserver = null;
+  var charIntersectionObserver = null;
+  var charCarouselBound = false;
 
   var CHAR_STYLE_ID = "gm-char-card-style";
   var CHAR_STYLE = [
-    "#character-carousel-stage{min-height:200px !important;touch-action:pan-y;-webkit-user-select:none;user-select:none;}",
+    "#character-carousel-stage{min-height:206px !important;touch-action:pan-y;-webkit-user-select:none;user-select:none;}",
     "#character-selector-grid{outline:none;}",
     "#character-selector-grid .char-tile{min-height:0;flex-direction:column;align-items:stretch;}",
-    "#character-selector-grid .char-tile-main{flex-direction:column;align-items:center;justify-content:center;gap:6px;width:100%;padding:12px 10px 10px;text-align:center;cursor:pointer;}",
-    "#character-selector-grid .char-tile-info{align-items:center;width:100%;gap:3px;}",
-    "#character-selector-grid .char-tile-info strong{max-width:100%;font-size:0.9rem;}",
+    "#character-selector-grid .char-tile-main{flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;padding:10px 10px 8px;text-align:center;cursor:pointer;}",
+    "#character-selector-grid .char-tile-info{align-items:center;width:100%;gap:2px;}",
+    "#character-selector-grid .char-tile-info strong{max-width:100%;font-size:0.88rem;}",
     "#character-selector-grid .char-info-btn{top:8px;right:8px;transform:none;}",
-    ".gm-char-canvas{display:block;width:" + CHAR_CANVAS_W + "px;height:" + CHAR_CANVAS_H + "px;image-rendering:pixelated;image-rendering:crisp-edges;pointer-events:none;}",
+    ".gm-char-canvas{display:block;width:" + CHAR_CANVAS_W + "px;height:" + CHAR_CANVAS_H + "px;pointer-events:none;}",
     ".char-tile.locked .gm-char-canvas{filter:grayscale(0.55) brightness(0.85);}",
-    ".gm-skill-line{display:flex;align-items:center;justify-content:center;gap:4px;max-width:100%;font-size:0.75rem;color:var(--text-secondary);}",
+    ".gm-skill-line{display:flex;align-items:center;justify-content:center;gap:4px;max-width:100%;font-size:0.74rem;color:var(--text-secondary);}",
     ".gm-skill-line span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
-    ".gm-skill-ico{flex:0 0 auto;width:14px;height:14px;}",
-    ".gm-char-status{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px;min-height:30px;}",
-    ".gm-char-status .btn{min-height:28px;padding:4px 12px;}"
+    ".gm-skill-ico{flex:0 0 auto;width:13px;height:13px;}",
+    ".gm-char-status{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px;min-height:28px;margin-top:2px;}",
+    ".gm-char-status .btn{min-height:26px;padding:3px 10px;font-size:0.76rem;}"
   ].join("\n");
 
   function injectCharStyle() {
@@ -665,7 +703,7 @@ window.LenteraGameManager = (function () {
 
     var canvas = document.createElement("canvas");
     canvas.className = "gm-char-canvas";
-    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var dpr = Math.min(3, window.devicePixelRatio || 1);
     canvas.width = Math.round(CHAR_CANVAS_W * dpr);
     canvas.height = Math.round(CHAR_CANVAS_H * dpr);
     canvas.setAttribute("aria-hidden", "true");
@@ -807,7 +845,7 @@ window.LenteraGameManager = (function () {
     startSpriteLoop();
   }
 
-  /* ----- Animasi sprite piksel pada kartu karakter ----- */
+  /* ----- Animasi sprite pada kartu karakter ----- */
   function drawCharSprite(entry, tSec) {
     var ctx = entry.ctx;
     if (!ctx) return;
@@ -816,7 +854,7 @@ window.LenteraGameManager = (function () {
     var sprite = window.LenteraSprite;
     if (sprite && typeof sprite.drawCharacter === "function") {
       sprite.drawCharacter(ctx, {
-        x: 12, y: 8, w: 40, h: 58,
+        x: 8, y: 5, w: CHAR_CANVAS_W - 16, h: CHAR_CANVAS_H - 10,
         animState: "idle",
         phase: tSec * 2,
         facing: 1,
@@ -834,13 +872,16 @@ window.LenteraGameManager = (function () {
     return Boolean(elCharWrap && elCharWrap.offsetParent !== null && !document.hidden);
   }
 
+  function stopSpriteLoop() {
+    if (spriteRaf) {
+      window.cancelAnimationFrame(spriteRaf);
+      spriteRaf = 0;
+    }
+  }
+
   function spriteTick(now) {
     spriteRaf = 0;
-    if (!charTiles.length) return;
-    if (!charCarouselVisible()) {
-      if (!spriteTimer) spriteTimer = window.setTimeout(function () { spriteTimer = 0; startSpriteLoop(); }, 400);
-      return;
-    }
+    if (!charTiles.length || !charCarouselVisible()) return;
     var t = (now || performance.now()) / 1000;
     charTiles.forEach(function (entry) {
       if (Math.abs(entry.offset || 0) > 1) return;
@@ -850,13 +891,14 @@ window.LenteraGameManager = (function () {
   }
 
   function startSpriteLoop() {
-    if (spriteRaf) return;
+    if (spriteRaf || !charCarouselVisible()) return;
     spriteRaf = window.requestAnimationFrame(spriteTick);
   }
 
   /* ----- Interaksi: panah, papan ketik, geser sentuh ----- */
   function bindCharCarousel() {
-    if (!elCharTrack) return;
+    if (!elCharTrack || charCarouselBound) return;
+    charCarouselBound = true;
     if (elCharWrap) elCharWrap.classList.add("is-3d");
     if (elCharPrev) { elCharPrev.disabled = false; elCharPrev.addEventListener("click", function () { rotateBy(-1); }); }
     if (elCharNext) { elCharNext.disabled = false; elCharNext.addEventListener("click", function () { rotateBy(1); }); }
@@ -917,7 +959,7 @@ window.LenteraGameManager = (function () {
       stage.addEventListener("touchcancel", function () { sw.active = false; sw.moved = false; }, { passive: true });
     }
 
-    // Jika modul lain menulis ke daftar karakter yang sama, gambar ulang dengan tampilan carousel ini.
+    if (charObserver) { charObserver.disconnect(); charObserver = null; }
     if (typeof window.MutationObserver === "function") {
       charObserver = new window.MutationObserver(function (mutations) {
         var foreign = mutations.some(function (m) {
@@ -930,11 +972,17 @@ window.LenteraGameManager = (function () {
       charObserver.observe(elCharTrack, { childList: true });
     }
 
-    document.addEventListener("visibilitychange", function () { if (!document.hidden) startSpriteLoop(); });
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) stopSpriteLoop();
+      else startSpriteLoop();
+    });
+    if (charIntersectionObserver) { charIntersectionObserver.disconnect(); charIntersectionObserver = null; }
     if (typeof window.IntersectionObserver === "function" && elCharWrap) {
-      new window.IntersectionObserver(function (entries) {
+      charIntersectionObserver = new window.IntersectionObserver(function (entries) {
         if (entries.some(function (en) { return en.isIntersecting; })) startSpriteLoop();
-      }).observe(elCharWrap);
+        else stopSpriteLoop();
+      });
+      charIntersectionObserver.observe(elCharWrap);
     }
   }
 
@@ -965,11 +1013,47 @@ window.LenteraGameManager = (function () {
   }
 
   function stopActiveGame() {
+    stopSpriteLoop();
     ANTICHEAT.stop();
     if (activeInstance && typeof activeInstance.destroy === "function") {
       activeInstance.destroy();
     }
     activeInstance = null;
+    if (typeof callbacks.onActiveGameChange === "function") {
+      callbacks.onActiveGameChange(false);
+    }
+  }
+
+  function syncMuteIcon(muted) {
+    if (!elMuteBtn) return;
+    elMuteBtn.innerHTML = muted ? ICON_SOUND_OFF : ICON_SOUND_ON;
+    elMuteBtn.classList.toggle("is-muted", Boolean(muted));
+    elMuteBtn.setAttribute("aria-label", muted ? "Suara bisu, ketuk untuk aktifkan" : "Suara aktif, ketuk untuk bisukan");
+    elMuteBtn.title = muted ? "Suara: Bisu" : "Suara: Aktif";
+  }
+
+  function syncPauseIcon(paused) {
+    if (!elPauseBtn) return;
+    elPauseBtn.innerHTML = paused ? ICON_PLAY : ICON_PAUSE;
+    elPauseBtn.classList.toggle("is-paused", Boolean(paused));
+    elPauseBtn.setAttribute("aria-label", paused ? "Lanjutkan permainan" : "Jeda permainan");
+    elPauseBtn.title = paused ? "Lanjut" : "Jeda";
+  }
+
+  function resetExitConfirm() {
+    if (exitConfirmTimer) {
+      clearTimeout(exitConfirmTimer);
+      exitConfirmTimer = 0;
+    }
+    exitConfirmPending = false;
+    if (elExitBtn) {
+      elExitBtn.classList.remove("is-confirming");
+      elExitBtn.innerHTML = ICON_EXIT;
+      var mabar = window.LenteraMabar;
+      var inRoom = Boolean(mabar && mabar.isInRoom && mabar.isInRoom());
+      elExitBtn.setAttribute("aria-label", inRoom ? "Keluar ruangan" : "Keluar permainan");
+      elExitBtn.title = inRoom ? "Keluar Ruangan" : "Keluar";
+    }
   }
 
   function updateHud(hud) {
@@ -981,10 +1065,9 @@ window.LenteraGameManager = (function () {
       elHudCombo.textContent = "Beruntun x" + hud.combo;
     }
     if (elHudTimer) {
-      elHudTimer.classList.toggle("hidden", !hud.timer);
-      elHudTimer.textContent = hud.timer || "";
+      elHudTimer.classList.add("hidden");
     }
-    
+
     var elMabarPlayers = document.getElementById("hud-mabar-players");
     if (elMabarPlayers) {
       if (hud.playerCount) {
@@ -1004,12 +1087,49 @@ window.LenteraGameManager = (function () {
     var disbandBtn = document.getElementById("btn-game-disband");
     if (elExitBtn) {
       elExitBtn.classList.toggle("hidden", host);
-      elExitBtn.textContent = inRoom ? "Keluar Ruangan" : "Keluar";
+      if (!exitConfirmPending) {
+        elExitBtn.innerHTML = ICON_EXIT;
+        elExitBtn.setAttribute("aria-label", inRoom ? "Keluar ruangan" : "Keluar permainan");
+        elExitBtn.title = inRoom ? "Keluar Ruangan" : "Keluar";
+      }
     }
     if (disbandBtn) disbandBtn.classList.toggle("hidden", !host);
   }
 
+  var SOLO_SNAPSHOT_KEY = "lenteraid_solo_session_v1";
+
+  function saveSoloSnapshot(snap) {
+    if (!snap || snap.isMabar || !snap.uid) return;
+    try { localStorage.setItem(SOLO_SNAPSHOT_KEY, JSON.stringify(snap)); } catch (e) {}
+  }
+
+  function loadSoloSnapshot(uid) {
+    if (!uid) return null;
+    try {
+      var raw = localStorage.getItem(SOLO_SNAPSHOT_KEY);
+      if (!raw) return null;
+      var snap = JSON.parse(raw);
+      if (!snap || snap.uid !== uid || snap.isMabar) return null;
+      if (!Array.isArray(snap.questions) || !snap.questions.length) return null;
+      if (Number(snap.currentIndex) >= snap.questions.length) return null;
+      if (Date.now() - (Number(snap.savedAt) || 0) > 6 * 3600 * 1000) {
+        localStorage.removeItem(SOLO_SNAPSHOT_KEY);
+        return null;
+      }
+      return snap;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function clearSoloSnapshot() {
+    try { localStorage.removeItem(SOLO_SNAPSHOT_KEY); } catch (e) {}
+  }
+
   function exitRoomOrSetup() {
+    resetExitConfirm();
+    stopActiveGame();
+    clearSoloSnapshot();
     var mabar = window.LenteraMabar;
     if (mabar && mabar.isInRoom && mabar.isInRoom() && mabar.leaveRoomToArena) {
       mabar.leaveRoomToArena().catch(function (err) {
@@ -1018,6 +1138,21 @@ window.LenteraGameManager = (function () {
       return;
     }
     showSetupScreen();
+  }
+
+  function handleExitButtonClick() {
+    if (!exitConfirmPending) {
+      exitConfirmPending = true;
+      if (elExitBtn) {
+        elExitBtn.classList.add("is-confirming");
+        elExitBtn.textContent = "Yakin Keluar?";
+        elExitBtn.setAttribute("aria-label", "Ketuk lagi untuk keluar");
+      }
+      if (exitConfirmTimer) clearTimeout(exitConfirmTimer);
+      exitConfirmTimer = setTimeout(resetExitConfirm, 3000);
+      return;
+    }
+    exitRoomOrSetup();
   }
 
   function launchGame(opts) {
@@ -1035,7 +1170,7 @@ window.LenteraGameManager = (function () {
 
     var diffMeta = getDifficultyMeta(opts.difficulty);
     var gMeta = CORE.getGameMeta(gameId);
-    elStageTitle.textContent = gMeta.name + " \u2022 " + CONTENT.getSubjectName(subjectId);
+    if (elStageTitle) elStageTitle.textContent = gMeta.name + " \u2022 " + CONTENT.getSubjectName(subjectId);
 
     elSetup.classList.add("hidden");
     elModStage.classList.add("hidden");
@@ -1049,11 +1184,17 @@ window.LenteraGameManager = (function () {
       });
     }
 
-    if (elPauseBtn) elPauseBtn.textContent = "Jeda";
-    if (elMuteBtn) elMuteBtn.textContent = CORE.Sound.isMuted() ? "Suara: Bisu" : "Suara: Aktif";
+    if (elPauseBtn) elPauseBtn.classList.toggle("hidden", Boolean(opts.isMabar));
+    syncPauseIcon(Boolean(opts.paused && opts.isMabar));
+    syncMuteIcon(CORE.Sound.isMuted());
+    resetExitConfirm();
+    if (typeof callbacks.onActiveGameChange === "function") {
+      callbacks.onActiveGameChange(true);
+    }
 
     activeInstance = gameModule.create(elMount, {
       uid: currentUid || "solo",
+      gameType: gameId,
       subject: subjectId,
 
       difficulty: diffMeta.id,
@@ -1063,12 +1204,23 @@ window.LenteraGameManager = (function () {
       questionsPerStage: Number(opts.questionsPerStage) || 10,
       seed: opts.seed || String(Date.now()),
       aiItems: opts.aiItems || [],
+      useLocalFallback: Boolean(opts.useLocalFallback),
+      resumeState: opts.resumeState || null,
+      paused: Boolean(opts.paused),
       character: opts.character || getEquippedCharacter() || CFG.CHARACTERS[0],
       playerName: opts.playerName || (window.LenteraMabar ? window.LenteraMabar.getPlayerUsername() : "Pemain"),
       roomCode: opts.roomCode || "",
       isMabar: Boolean(opts.isMabar),
       getOpponents: function () { return window.LenteraMabar ? window.LenteraMabar.getActivePlayers() : []; },
       onHudUpdate: updateHud,
+      onPauseChange: function (paused) { syncPauseIcon(Boolean(paused)); },
+      onSnapshot: function (snap) {
+        if (opts.isMabar) {
+          if (window.LenteraMabar && window.LenteraMabar.saveLocalProgress) window.LenteraMabar.saveLocalProgress(snap);
+        } else {
+          saveSoloSnapshot(snap);
+        }
+      },
       onScore: function (patch, force) {
         if (!callbacks.onScoreProgress) return Promise.resolve();
         return callbacks.onScoreProgress(patch, Boolean(force)).catch(function (scoreError) {
@@ -1116,6 +1268,7 @@ window.LenteraGameManager = (function () {
   }
 
   async function showResult(summary, gameId, subjectId) {
+    clearSoloSnapshot();
     stopActiveGame();
     exitFullscreenSafe();
     elStage.classList.add("hidden");
@@ -1198,7 +1351,7 @@ window.LenteraGameManager = (function () {
     var totalQuestions = params.stageCount * params.questionsPerStage;
     var soloCharacter = getEquippedCharacter() || CFG.CHARACTERS[0];
     var soloName = window.LenteraMabar ? window.LenteraMabar.getPlayerUsername() : "Pemain";
-    function buildLaunch(items) {
+    function buildLaunch(items, useFallback) {
       return {
         gameType: params.gameType,
         subject: "indonesia",
@@ -1209,6 +1362,7 @@ window.LenteraGameManager = (function () {
         questionsPerStage: params.questionsPerStage,
         seed: generationSeed,
         aiItems: items,
+        useLocalFallback: Boolean(useFallback),
         isMabar: false,
         character: soloCharacter,
         playerName: soloName
@@ -1216,9 +1370,9 @@ window.LenteraGameManager = (function () {
     }
     try {
       var genRes = await callbacks.onGenerateQuestions({ subject: "indonesia", difficulty: params.difficulty, count: totalQuestions, seed: generationSeed });
-      var aiItems = genRes && Array.isArray(genRes.items) ? genRes.items : [];
+      var aiItems = genRes && Array.isArray(genRes.items) ? genRes.items.slice() : [];
       if (aiItems.length !== totalQuestions) throw new Error("Soal AI belum lengkap (" + aiItems.length + "/" + totalQuestions + ").");
-      launchGame(buildLaunch(aiItems));
+      launchGame(buildLaunch(aiItems, false));
       pendingStartParams = null;
       if (callbacks.onQuestionRecovery) callbacks.onQuestionRecovery(null);
       return true;
@@ -1232,7 +1386,7 @@ window.LenteraGameManager = (function () {
           if (localPool.length < totalQuestions) throw new Error("Bank soal lokal hanya memiliki " + localPool.length + " soal valid, sedangkan dibutuhkan " + totalQuestions + ". Soal cadangan tidak dapat digunakan tanpa pengulangan.");
           var fallbackItems = CONTENT.shuffle(localPool, CONTENT.createRng("fallback-" + Date.now())).slice(0, totalQuestions);
           if (fallbackItems.length !== totalQuestions || fallbackItems.some(function (item) { return !CONTENT.validateItem(item); })) throw new Error("Struktur soal cadangan tidak valid.");
-          launchGame(buildLaunch(fallbackItems));
+          launchGame(buildLaunch(fallbackItems, true));
           pendingStartParams = null;
           return true;
         }
@@ -1245,8 +1399,10 @@ window.LenteraGameManager = (function () {
   }
 
   function showSetupScreen() {
+    clearSoloSnapshot();
     stopActiveGame();
     exitFullscreenSafe();
+    resetExitConfirm();
     elStage.classList.add("hidden");
     elModStage.classList.add("hidden");
     elResult.classList.add("hidden");
@@ -1255,12 +1411,6 @@ window.LenteraGameManager = (function () {
     if (window.LenteraMabar) window.LenteraMabar.resetLaunchFlag();
     refreshPersonalBestBadge();
     renderCharacters(true);
-  }
-
-  function applyModeratorPenalty(pts) {
-    if (activeInstance && typeof activeInstance.applyPenalty === "function") {
-      activeInstance.applyPenalty(pts, "Moderator mengurangi " + pts + " poinmu.");
-    }
   }
 
   function setUserUid(uid) {
@@ -1291,13 +1441,17 @@ window.LenteraGameManager = (function () {
     elCoinsBadge = document.getElementById("user-coins-badge");
 
     elPlayerGroup = document.getElementById("player-count-group");
-    elPlayerSlider = document.getElementById("player-count-slider");
     elPlayerNumber = document.getElementById("player-count-number");
+    elPlayerDec = document.getElementById("btn-player-dec");
+    elPlayerInc = document.getElementById("btn-player-inc");
+    elPlayerPresets = document.getElementById("player-preset-pills");
     elPlayerModeNote = document.getElementById("player-mode-note");
     elPlayModeGroup = document.getElementById("play-mode-group");
     elModeButtons = document.querySelectorAll("[data-play-mode]");
-    elStageSlider = document.getElementById("stage-count-slider");
     elStageNumber = document.getElementById("stage-count-number");
+    elStageDec = document.getElementById("btn-stage-dec");
+    elStageInc = document.getElementById("btn-stage-inc");
+    elStagePresets = document.getElementById("stage-preset-pills");
     elDynamicSettings = document.getElementById("dynamic-game-settings");
     elDifficultyGroup = document.getElementById("difficulty-cards-group");
     elQPerStageGroup = document.getElementById("q-per-stage-group");
@@ -1327,12 +1481,10 @@ window.LenteraGameManager = (function () {
     elResultExtraVal = document.getElementById("result-best-streak");
 
     var maxP = getMaxPlayersLimit();
-    if (elPlayerSlider) { elPlayerSlider.min = "1"; elPlayerSlider.max = String(maxP); elPlayerSlider.value = "1"; }
     if (elPlayerNumber) { elPlayerNumber.min = "1"; elPlayerNumber.max = String(maxP); elPlayerNumber.value = "1"; }
 
     var minS = getMinStages();
     var maxS = getMaxStages();
-    if (elStageSlider) { elStageSlider.min = String(minS); elStageSlider.max = String(maxS); elStageSlider.value = String(minS); }
     if (elStageNumber) { elStageNumber.min = String(minS); elStageNumber.max = String(maxS); elStageNumber.value = String(minS); }
 
     // Mode awal mengikuti tombol saklar yang aktif di halaman.
@@ -1343,32 +1495,66 @@ window.LenteraGameManager = (function () {
         playMode = b.getAttribute("data-play-mode") === "mabar" ? "friends" : "solo";
         syncModeButtons();
         pendingStartParams = null;
-        updateModeHints(Number(elPlayerNumber && elPlayerNumber.value) || 1);
+        var curP = Number(elPlayerNumber && elPlayerNumber.value) || 4;
+        updateModeHints(playMode === "friends" ? Math.max(2, curP) : 1);
         emitSetupChange();
       });
     });
 
-    if (elPlayerSlider) elPlayerSlider.addEventListener("input", function () { sanitizePlayerCount(elPlayerSlider.value, false); });
     if (elPlayerNumber) elPlayerNumber.addEventListener("change", function () { sanitizePlayerCount(elPlayerNumber.value, true); });
-    if (elStageSlider) elStageSlider.addEventListener("input", function () { sanitizeStageCount(elStageSlider.value, false); });
+    if (elPlayerDec) elPlayerDec.addEventListener("click", function () {
+      var cur = Number(elPlayerNumber && elPlayerNumber.value) || 2;
+      sanitizePlayerCount(Math.max(2, cur - 1), false);
+    });
+    if (elPlayerInc) elPlayerInc.addEventListener("click", function () {
+      var cur = Number(elPlayerNumber && elPlayerNumber.value) || 2;
+      sanitizePlayerCount(Math.min(maxP, cur + 1), false);
+    });
+    if (elPlayerPresets) {
+      Array.prototype.forEach.call(elPlayerPresets.querySelectorAll("[data-player-preset]"), function (b) {
+        b.addEventListener("click", function () {
+          sanitizePlayerCount(b.getAttribute("data-player-preset"), false);
+        });
+      });
+    }
+
     if (elStageNumber) elStageNumber.addEventListener("change", function () { sanitizeStageCount(elStageNumber.value, true); });
+    if (elStageDec) elStageDec.addEventListener("click", function () {
+      var cur = Number(elStageNumber && elStageNumber.value) || minS;
+      sanitizeStageCount(Math.max(minS, cur - 1), false);
+    });
+    if (elStageInc) elStageInc.addEventListener("click", function () {
+      var cur = Number(elStageNumber && elStageNumber.value) || minS;
+      sanitizeStageCount(Math.min(maxS, cur + 1), false);
+    });
+    if (elStagePresets) {
+      Array.prototype.forEach.call(elStagePresets.querySelectorAll("[data-stage-preset]"), function (b) {
+        b.addEventListener("click", function () {
+          sanitizeStageCount(b.getAttribute("data-stage-preset"), false);
+        });
+      });
+    }
 
     if (elStartBtn) elStartBtn.addEventListener("click", handleStartClick);
 
     if (elMuteBtn) {
+      syncMuteIcon(CORE.Sound.isMuted());
       elMuteBtn.addEventListener("click", function () {
+        CORE.Sound.unlock();
         var muted = CORE.Sound.toggleMute();
-        elMuteBtn.textContent = muted ? "Suara: Bisu" : "Suara: Aktif";
+        syncMuteIcon(muted);
+        if (!muted) CORE.Sound.select();
       });
     }
     if (elPauseBtn) {
+      syncPauseIcon(false);
       elPauseBtn.addEventListener("click", function () {
         if (!activeInstance) return;
         var paused = activeInstance.togglePause();
-        elPauseBtn.textContent = paused ? "Lanjut" : "Jeda";
+        syncPauseIcon(paused);
       });
     }
-    if (elExitBtn) elExitBtn.addEventListener("click", exitRoomOrSetup);
+    if (elExitBtn) elExitBtn.addEventListener("click", handleExitButtonClick);
     var disbandBtn = document.getElementById("btn-game-disband");
     if (disbandBtn) {
       disbandBtn.addEventListener("click", function () {
@@ -1434,6 +1620,29 @@ window.LenteraGameManager = (function () {
     refreshPersonalBestBadge();
   }
 
+  function tryResumeSoloSession() {
+    if (activeInstance || !currentUid) return false;
+    var snap = loadSoloSnapshot(currentUid);
+    if (!snap) return false;
+    var diffMeta = getDifficultyMeta(snap.difficulty);
+    launchGame({
+      gameType: snap.gameType || "lentera-quiz",
+      subject: snap.subject || "indonesia",
+      difficulty: snap.difficulty || diffMeta.id,
+      timePerQuestion: Number(snap.timePerQuestion) || diffMeta.seconds,
+      scoreMultiplier: Number(snap.scoreMultiplier) || diffMeta.multiplier,
+      stageCount: Number(snap.stageCount) || getMinStages(),
+      questionsPerStage: Number(snap.questionsPerStage) || 10,
+      seed: snap.seed || String(Date.now()),
+      aiItems: snap.questions,
+      resumeState: snap,
+      isMabar: false,
+      character: snap.character || getEquippedCharacter() || CFG.CHARACTERS[0],
+      playerName: snap.playerName || (window.LenteraMabar ? window.LenteraMabar.getPlayerUsername() : "Pemain")
+    });
+    return true;
+  }
+
   return {
     init: init,
     setUserUid: setUserUid,
@@ -1441,8 +1650,14 @@ window.LenteraGameManager = (function () {
     launchWithData: launchGame,
     openModeratorStage: openModeratorStage,
     showRemoteResultPanel: showRemoteResultPanel,
-    applyModeratorPenalty: applyModeratorPenalty,
     getSetupParams: getSetupParams,
-    showSetupScreen: showSetupScreen
+    showSetupScreen: showSetupScreen,
+    tryResumeSoloSession: tryResumeSoloSession,
+    setExternalPaused: function (paused) {
+      if (activeInstance && typeof activeInstance.setExternalPause === "function") {
+        activeInstance.setExternalPause(Boolean(paused));
+      }
+    },
+    isGameActive: function () { return Boolean(activeInstance); }
   };
 })();

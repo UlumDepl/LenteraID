@@ -55,52 +55,97 @@ window.LenteraGames["lentera-quiz"] = (function () {
     var st = document.createElement("style");
     st.id = "lentera-quiz-fx";
     st.textContent = [
-      "@keyframes lqPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.18)}}",
-      "@keyframes lqPop{0%{transform:scale(1)}45%{transform:scale(1.035)}100%{transform:scale(1)}}",
+      "@keyframes lqPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}",
+      "@keyframes lqPop{0%{transform:scale(1)}45%{transform:scale(1.025)}100%{transform:scale(1)}}",
       "@keyframes lqShake{0%,100%{transform:translateX(0)}20%{transform:translateX(-5px)}40%{transform:translateX(5px)}60%{transform:translateX(-3px)}80%{transform:translateX(3px)}}",
       "@keyframes lqAuto{from{width:0}to{width:100%}}",
-      ".lquiz-timer-urgent{color:#d64545 !important;display:inline-block;animation:lqPulse .6s ease-in-out infinite}",
+      "@keyframes lqStrategyCount{from{width:100%}to{width:0%}}",
       ".lquiz-card .option-btn.correct{animation:lqPop .38s ease-out}",
       ".lquiz-card .option-btn.wrong{animation:lqShake .38s ease-out}",
 
-      /* HUD ringkas */
-      ".lquiz-hud{display:flex;gap:6px;margin-bottom:var(--space-2)}",
-      ".lquiz-chip{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:5px 4px;text-align:center;line-height:1.15}",
-      ".lquiz-chip-l{font-size:.625rem;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--text-secondary)}",
-      ".lquiz-chip-v{font-size:.9375rem;font-variant-numeric:tabular-nums;white-space:nowrap}",
-      ".lquiz-chip.lquiz-chip-combo{background:var(--primary-soft);border-color:var(--primary)}",
+      /* Header Kartu Soal: Topik + Timer + Progres Tipis */
+      ".lquiz-qhead{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);margin-bottom:8px}",
+      ".lquiz-qhead .quiz-category-tag{margin:0}",
+      ".lquiz-timer-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--primary);font-size:.8125rem;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;transition:background .15s ease,color .15s ease,border-color .15s ease}",
+      ".lquiz-timer-pill svg{width:14px;height:14px;flex-shrink:0}",
+      ".lquiz-timer-pill.lquiz-timer-warn{background:var(--warning-soft);border-color:var(--warning);color:var(--warning)}",
+      ".lquiz-timer-pill.lquiz-timer-urgent{background:var(--danger-soft);border-color:var(--danger);color:var(--danger);animation:lqPulse .65s ease-in-out infinite}",
+      ".lquiz-prog-track{height:4px;margin-bottom:var(--space-3)}",
 
       /* Kotak soal */
-      ".lquiz-qbox{padding:var(--space-3) var(--space-4);margin:var(--space-3) 0;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);display:flex;flex-direction:column;gap:var(--space-2)}",
-      ".lquiz-qbox .quiz-question{margin:0;font-size:1.125rem;line-height:1.55}",
+      ".lquiz-qbox{padding:var(--space-3) var(--space-4);margin:0 0 var(--space-3);border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);display:flex;flex-direction:column;gap:var(--space-2)}",
+      ".lquiz-qbox .quiz-question{margin:0;font-size:clamp(1rem,0.92rem + 0.4vw,1.1875rem);line-height:1.5}",
 
       /* Opsi A-D responsif */
-      ".lquiz-card .quiz-options{grid-template-columns:1fr}",
+      ".lquiz-card .quiz-options{grid-template-columns:1fr;gap:8px}",
       "@media (min-width:640px){.lquiz-card .quiz-options{grid-template-columns:repeat(2,minmax(0,1fr))}}",
 
-      /* Umpan balik auto-advance */
+      /* Umpan balik auto-advance ringkas */
       ".lquiz-card .quiz-feedback.lquiz-fb-ok{border-color:var(--success);background:var(--success-soft)}",
       ".lquiz-card .quiz-feedback.lquiz-fb-bad{border-color:var(--danger);background:var(--danger-soft)}",
-      ".lquiz-card .quiz-feedback{position:relative;overflow:hidden;margin-top:var(--space-3);padding:var(--space-3) var(--space-4)}",
-      ".lquiz-card .quiz-feedback p{margin:var(--space-1) 0 var(--space-2)}",
+      ".lquiz-card .quiz-feedback{position:relative;overflow:hidden;margin-top:var(--space-3);padding:10px 14px 12px}",
+      ".lquiz-card .quiz-feedback strong{display:block;font-size:.875rem}",
+      ".lquiz-card .quiz-feedback p{margin:4px 0 0;font-size:.8125rem;line-height:1.45}",
       ".lquiz-autobar{position:absolute;left:0;bottom:0;height:3px;width:0;background:var(--primary);animation:lqAuto " + ADVANCE_DELAY_MS + "ms linear forwards}",
       ".lquiz-fb-ok .lquiz-autobar{background:var(--success)}",
       ".lquiz-fb-bad .lquiz-autobar{background:var(--danger)}",
 
-      /* Bar aksi */
-      ".lquiz-actions{display:grid;grid-template-columns:auto repeat(3,minmax(0,1fr));gap:var(--space-2);align-items:stretch;margin-top:var(--space-3);padding-top:var(--space-3);border-top:1px dashed var(--border-strong)}",
-      ".lquiz-hero{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-width:56px}",
-      ".lquiz-hero canvas{display:block;width:34px;height:50px}",
-      ".lquiz-hero-fallback{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.9375rem}",
-      ".lquiz-energy{font-size:.6875rem;font-weight:700;color:var(--text-secondary);white-space:nowrap}",
-      ".lquiz-act{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:52px;padding:6px 4px;border-radius:var(--radius-sm);border:1.5px solid var(--border-strong);background:var(--bg);color:var(--text);font:inherit;font-weight:700;font-size:.8125rem;cursor:pointer;transition:border-color .15s ease,background .15s ease,transform .1s ease}",
-      ".lquiz-act svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
-      ".lquiz-act small{font-size:.6875rem;font-weight:600;color:var(--text-secondary)}",
-      ".lquiz-act:disabled{opacity:.5;cursor:default}",
-      ".lquiz-act.lquiz-ready:not(:disabled){border-color:var(--primary);background:var(--primary-soft)}",
-      ".lquiz-act.lquiz-ready:not(:disabled):active{transform:scale(.97)}",
-      ".lquiz-act.lquiz-on{border-color:var(--success);background:var(--success-soft)}",
-      "@media (max-width:420px){.lquiz-actions{grid-template-columns:repeat(3,minmax(0,1fr))}.lquiz-hero{grid-column:1 / -1;flex-direction:row;justify-content:center;gap:var(--space-2)}}",
+      /* Bar Status Tempur Mabar (.lquiz-combat-bar) */
+      ".lquiz-combat-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin-top:var(--space-3);padding:10px 12px;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border)}",
+      ".lquiz-hero-mini{display:flex;align-items:center;gap:8px;min-width:0}",
+      ".lquiz-hero-mini canvas{display:block;width:36px;height:46px;flex-shrink:0}",
+      ".lquiz-hero-fallback{width:34px;height:34px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.9375rem;flex-shrink:0}",
+      ".lquiz-hero-meta{display:flex;flex-direction:column;gap:2px;min-width:0}",
+      ".lquiz-energy{font-size:.75rem;font-weight:700;font-variant-numeric:tabular-nums;color:var(--text);white-space:nowrap}",
+      ".lquiz-shield-slot{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;border:1px solid var(--border-strong);background:var(--surface);font-size:.75rem;font-weight:600;color:var(--text-secondary);white-space:nowrap}",
+      ".lquiz-shield-slot svg{width:14px;height:14px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
+      ".lquiz-shield-slot.is-active{border-color:var(--success);background:var(--success-soft);color:var(--success)}",
+      ".lquiz-ulti-wrap{display:flex;align-items:center;gap:8px;flex:1 1 180px;justify-content:flex-end;flex-wrap:wrap}",
+      ".lquiz-ulti-meter{display:flex;align-items:center;gap:6px}",
+      ".lquiz-ulti-label{font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:var(--text-secondary)}",
+      ".lquiz-ulti-segs{display:inline-flex;align-items:center;gap:3px}",
+      ".lquiz-ulti-seg{width:18px;height:8px;border-radius:3px;background:var(--surface-2);border:1px solid var(--border-strong);transition:background .2s ease,border-color .2s ease}",
+      ".lquiz-ulti-seg.filled{background:var(--accent);border-color:var(--accent)}",
+      ".lquiz-ulti-count{font-size:.75rem;font-weight:700;font-variant-numeric:tabular-nums;color:var(--text)}",
+      ".lquiz-combat-btns{display:inline-flex;align-items:center;gap:6px}",
+      ".lquiz-btn-tactic{display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:5px 10px;border-radius:var(--radius-sm);border:1px solid var(--border-strong);background:var(--surface);color:var(--text);font:inherit;font-size:.78rem;font-weight:600;white-space:nowrap;cursor:pointer;transition:border-color .15s ease,background .15s ease}",
+      ".lquiz-btn-tactic svg,.lquiz-btn-ulti svg{width:14px;height:14px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
+      ".lquiz-btn-tactic:hover:not(:disabled){border-color:var(--primary);background:var(--primary-soft);color:var(--primary)}",
+      ".lquiz-btn-tactic:disabled{opacity:.45;cursor:not-allowed}",
+      ".lquiz-btn-ulti{display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:5px 12px;border-radius:var(--radius-sm);border:1px solid var(--accent-border,var(--accent));background:var(--accent);color:var(--accent-text);font:inherit;font-size:.78rem;font-weight:700;white-space:nowrap;cursor:pointer;transition:background .15s ease,opacity .15s ease,transform .1s ease}",
+      ".lquiz-btn-ulti:hover:not(:disabled){background:var(--accent-hover)}",
+      ".lquiz-btn-ulti:disabled{opacity:.45;cursor:not-allowed;background:var(--surface-2);color:var(--text-secondary);border-color:var(--border-strong)}",
+      ".lquiz-btn-ulti.is-charged:not(:disabled){box-shadow:0 0 0 2px var(--accent-soft)}",
+
+      /* Overlay Strategi 3 Kartu Taktis + Hitung Mundur 6 Detik */
+      ".lquiz-strategy-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}",
+      ".lquiz-strategy-head h4{margin:0;font-size:1rem}",
+      ".lquiz-strategy-timer{display:inline-flex;align-items:center;gap:6px;font-size:.8125rem;font-weight:700;font-variant-numeric:tabular-nums;color:var(--primary)}",
+      ".lquiz-countdown-track{width:100%;height:4px;border-radius:999px;background:var(--surface-2);overflow:hidden}",
+      ".lquiz-countdown-fill{height:100%;width:100%;background:var(--accent);animation:lqStrategyCount 6000ms linear forwards}",
+      ".lquiz-strategy-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-2)}",
+      ".lquiz-strategy-card{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:12px;border-radius:var(--radius-sm);border:1.5px solid var(--border-strong);background:var(--bg);color:var(--text);text-align:left;font:inherit;cursor:pointer;transition:border-color .15s ease,background .15s ease,transform .1s ease}",
+      ".lquiz-strategy-card:hover:not(:disabled){border-color:var(--primary);background:var(--primary-soft)}",
+      ".lquiz-strategy-card:disabled{opacity:.48;cursor:not-allowed}",
+      ".lquiz-strategy-card.is-ulti-card{border-color:var(--accent-border,var(--accent))}",
+      ".lquiz-strategy-card.is-ulti-card:hover:not(:disabled){background:var(--accent-soft);border-color:var(--accent)}",
+      ".lquiz-strategy-ico{width:28px;height:28px;border-radius:7px;background:var(--surface-2);color:var(--primary);display:inline-flex;align-items:center;justify-content:center}",
+      ".lquiz-strategy-card.is-ulti-card .lquiz-strategy-ico{background:var(--accent-soft);color:var(--accent)}",
+      ".lquiz-strategy-ico svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}",
+      ".lquiz-strategy-card strong{font-size:.875rem;line-height:1.2}",
+      ".lquiz-strategy-card small{font-size:.75rem;line-height:1.35;color:var(--text-secondary)}",
+      ".lquiz-strategy-cost{margin-top:auto;padding:2px 7px;border-radius:999px;background:var(--surface-2);font-size:.6875rem;font-weight:700;font-variant-numeric:tabular-nums;color:var(--text-secondary)}",
+      "@media (max-width:560px){.lquiz-strategy-grid{grid-template-columns:1fr}.lquiz-combat-bar{padding:8px 10px}.lquiz-ulti-wrap{justify-content:space-between;flex:1 1 100%}}",
+
+      /* Kartu Pemilih Target Ramah Jempol */
+      ".lquiz-target-card{width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;min-height:52px;border-radius:var(--radius-sm);border:1.5px solid var(--border-strong);background:var(--bg);color:var(--text);font:inherit;text-align:left;cursor:pointer;transition:border-color .15s ease,background .15s ease}",
+      ".lquiz-target-card:hover{border-color:var(--primary);background:var(--primary-soft)}",
+      ".lquiz-target-avatar{width:32px;height:32px;border-radius:8px;border:1px solid var(--border-strong);background:var(--surface-2);display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:.8125rem;flex-shrink:0;overflow:hidden}",
+      ".lquiz-target-avatar img{width:100%;height:100%;object-fit:cover}",
+      ".lquiz-target-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}",
+      ".lquiz-target-info strong{font-size:.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+      ".lquiz-target-info small{font-size:.75rem;color:var(--text-secondary);font-variant-numeric:tabular-nums}",
+      ".lquiz-target-act{padding:4px 9px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:.75rem;font-weight:700;white-space:nowrap}",
 
       /* Panggung efek skill */
       ".lquiz-fx-stage{position:absolute;inset:0;z-index:6;pointer-events:none;overflow:hidden}",
@@ -130,7 +175,7 @@ window.LenteraGames["lentera-quiz"] = (function () {
       "@keyframes lqfxBlob{0%{transform:translateY(30px) scale(.2);opacity:0}40%{opacity:.95;transform:translateY(calc(var(--ty,-120px) * .6)) scale(1.1)}100%{transform:translateY(var(--ty,-120px)) scale(.8);opacity:0}}",
       "@keyframes lqfxDome{0%{transform:scale(.3);opacity:0}25%{transform:scale(1);opacity:1}75%{opacity:1}100%{transform:scale(1.04);opacity:0}}",
       "@keyframes lqfxTwinkle{0%{transform:scale(0) rotate(0deg);opacity:0}50%{transform:scale(1.2) rotate(90deg);opacity:1}100%{transform:scale(0) rotate(180deg);opacity:0}}",
-      "@media (prefers-reduced-motion:reduce){.lquiz-timer-urgent,.lquiz-card .option-btn.correct,.lquiz-card .option-btn.wrong,.lquiz-autobar{animation:none}.lquiz-autobar{width:100%}.lquiz-fx-stage{display:none}}"
+      "@media (prefers-reduced-motion:reduce){.lquiz-timer-urgent,.lquiz-card .option-btn.correct,.lquiz-card .option-btn.wrong,.lquiz-autobar,.lquiz-countdown-fill{animation:none}.lquiz-autobar{width:100%}.lquiz-fx-stage{display:none}}"
     ].join("");
     document.head.appendChild(st);
   }
@@ -339,14 +384,21 @@ window.LenteraGames["lentera-quiz"] = (function () {
 
     // Seed unik per pemain agar soal antar peserta berbeda (anti-contek)
     var playerSeed = String(cfg.seed || Date.now()) + "::" + String(cfg.uid || "solo");
-    var questions = CONTENT.buildPlayerQuestionSet({
-      subject: cfg.subject || "indonesia",
-      fallbackSubject: cfg.fallbackSubject || "indonesia",
-      totalCount: totalQuestions,
-      difficulty: cfg.difficulty || "sedang",
-      playerSeed: playerSeed,
-      aiItems: cfg.aiItems || []
-    });
+    var rs = (cfg.resumeState && typeof cfg.resumeState === "object") ? cfg.resumeState : null;
+    var questions;
+    if (rs && !isMabar && Array.isArray(rs.questions) && rs.questions.length > 0) {
+      questions = rs.questions.slice();
+    } else {
+      questions = CONTENT.buildPlayerQuestionSet({
+        subject: cfg.subject || "indonesia",
+        fallbackSubject: cfg.fallbackSubject || "indonesia",
+        totalCount: totalQuestions,
+        difficulty: cfg.difficulty || "sedang",
+        playerSeed: playerSeed,
+        aiItems: cfg.aiItems || [],
+        useLocalFallback: Boolean(cfg.useLocalFallback)
+      });
+    }
     if (cfg.subject === "chat" && questions.length > 0 && questions.length < totalQuestions) {
       totalQuestions = questions.length;
       qPerStage = questions.length;
@@ -357,28 +409,31 @@ window.LenteraGames["lentera-quiz"] = (function () {
     var isTransitioning = false; // pengunci: true sejak jawaban dievaluasi sampai soal berikutnya tampil
     var transitionToken = 0; // membatalkan timeout lama bila sudah lompat lebih dulu
     var feedbackAt = 0;
-    var index = 0;
-    var score = 0;
-    var streak = 0;
-    var bestStreak = 0;
-    var correctCount = 0;
-    var wrongCount = 0;
-    var timeLeft = 22;
+    var index = rs ? Math.max(0, Math.min(questions.length - 1, Number(rs.currentIndex) || 0)) : 0;
+    var score = rs ? Math.max(0, Number(rs.score) || 0) : 0;
+    var streak = rs ? Math.max(0, Number(rs.streak) || 0) : 0;
+    var bestStreak = rs ? Math.max(streak, Number(rs.bestStreak) || 0) : 0;
+    var correctCount = rs ? Math.max(0, Number(rs.correctCount) || 0) : 0;
+    var wrongCount = rs ? Math.max(0, Number(rs.wrongCount) || 0) : 0;
+    var pendingResumeTime = (rs && Number(rs.timeLeft) > 0) ? Math.max(5, Math.floor(Number(rs.timeLeft))) : 0;
+    var timeLeft = pendingResumeTime || 22;
     var timerId = null;
     var autoNextTimer = null;
+    var strategyTimer = null;
     var alertTimer = null;
     var fxTimer = null;
     var attackAttrTimer = null;
+    var pulseTimer = null;
 
     // Ekonomi koin
-    var coinsFromCorrect = 0; // akumulasi desimal (10 x pengali), dibulatkan saat selesai
-    var levelsDone = 0;
+    var coinsFromCorrect = rs ? Math.max(0, Number(rs.coinsFromCorrect) || 0) : 0; // akumulasi desimal (10 x pengali), dibulatkan saat selesai
+    var levelsDone = rs ? Math.max(0, Number(rs.levelsDone) || 0) : 0;
 
     // Status Tempur Mabar
-    var energy = 0; // Energi Aksi: +1 tiap 3 jawaban benar beruntun
-    var hasSecretShield = false;
-    var ultiCharge = 0; // 0..3
-    var immuneUntil = 0;
+    var energy = rs ? Math.max(0, Number(rs.energy) || 0) : 0; // Energi Aksi: +1 tiap 3 jawaban benar beruntun
+    var hasSecretShield = rs ? Boolean(rs.hasSecretShield) : false;
+    var ultiCharge = rs ? Math.max(0, Math.min(3, Number(rs.ultiCharge) || 0)) : 0; // 0..3
+    var immuneUntil = rs ? (Number(rs.immuneUntil) || 0) : 0;
     var unsubEvents = null;
     var attackFxActive = false;
 
@@ -398,41 +453,26 @@ window.LenteraGames["lentera-quiz"] = (function () {
     qCard.dataset.char = charInfo.fxId;
     qCard.style.setProperty("--fx-a", charInfo.accent);
 
-    // HUD ringkas
-    function makeChip(label) {
-      var c = document.createElement("span");
-      c.className = "hud-pill lquiz-chip";
-      var l = document.createElement("small");
-      l.className = "lquiz-chip-l";
-      l.textContent = label;
-      var v = document.createElement("strong");
-      v.className = "lquiz-chip-v";
-      c.appendChild(l);
-      c.appendChild(v);
-      return { el: c, val: v };
-    }
-    var hudRow = document.createElement("div");
-    hudRow.className = "lquiz-hud";
-    var chipLevel = makeChip("Level");
-    var chipQ = makeChip("Soal");
-    var chipTime = makeChip("Waktu");
-    chipTime.val.classList.add("lquiz-timer-val");
-    var chipScore = makeChip("Skor");
-    var chipCombo = makeChip("Kombo");
-    chipCombo.el.classList.add("lquiz-chip-combo", "hidden");
-    [chipLevel, chipQ, chipTime, chipScore, chipCombo].forEach(function (c) { hudRow.appendChild(c.el); });
-    var timerBadge = chipTime.val;
+    // Header Kartu Soal: badge topik + kapsul timer + bilah progres tipis
+    var qHead = document.createElement("div");
+    qHead.className = "lquiz-qhead";
+    var typeBadge = document.createElement("span");
+    typeBadge.className = "quiz-category-tag";
+
+    var timerBadge = document.createElement("span");
+    timerBadge.className = "lquiz-timer-pill";
+    timerBadge.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
+    var timerTextEl = document.createElement("span");
+    timerTextEl.textContent = "22 dtk";
+    timerBadge.appendChild(timerTextEl);
+    qHead.appendChild(typeBadge);
+    qHead.appendChild(timerBadge);
 
     var progTrack = document.createElement("div");
-    progTrack.className = "progress-track";
+    progTrack.className = "progress-track lquiz-prog-track";
     var progFill = document.createElement("div");
     progFill.className = "progress-fill";
     progTrack.appendChild(progFill);
-
-    var typeBadge = document.createElement("span");
-    typeBadge.className = "quiz-category-tag";
-    typeBadge.style.marginTop = "var(--space-3)";
-    typeBadge.style.marginBottom = "0";
 
     // Kotak pertanyaan
     var qBox = document.createElement("div");
@@ -458,49 +498,101 @@ window.LenteraGames["lentera-quiz"] = (function () {
     fbBox.appendChild(fbTitle);
     fbBox.appendChild(fbDesc);
 
-    // Bar aksi: ikon karakter + Serang / Perisai / Ulti
-    var actionBar = document.createElement("div");
-    actionBar.className = "lquiz-actions";
+    // Bar Status Tempur Mabar (.lquiz-combat-bar)
+    var combatBar = document.createElement("div");
+    combatBar.className = "lquiz-combat-bar";
+
     var heroBox = document.createElement("div");
-    heroBox.className = "lquiz-hero";
+    heroBox.className = "lquiz-hero-mini";
     var heroCanvas = document.createElement("canvas");
+    var heroMeta = document.createElement("div");
+    heroMeta.className = "lquiz-hero-meta";
     var energyEl = document.createElement("span");
     energyEl.className = "lquiz-energy";
+    var shieldSlot = document.createElement("span");
+    shieldSlot.className = "lquiz-shield-slot";
+    shieldSlot.innerHTML = ICON_SHIELD;
+    var shieldText = document.createElement("span");
+    shieldSlot.appendChild(shieldText);
+    heroMeta.appendChild(energyEl);
+    heroMeta.appendChild(shieldSlot);
     heroBox.appendChild(heroCanvas);
-    heroBox.appendChild(energyEl);
+    heroBox.appendChild(heroMeta);
 
-    function makeActionBtn(iconSvg, label) {
-      var b = document.createElement("button");
-      b.type = "button";
-      b.className = "lquiz-act";
-      var ic = document.createElement("span");
-      ic.innerHTML = iconSvg; // konstanta internal
-      ic.style.display = "inline-flex";
-      var t = document.createElement("span");
-      t.textContent = label;
-      var sub = document.createElement("small");
-      b.appendChild(ic);
-      b.appendChild(t);
-      b.appendChild(sub);
-      return { el: b, sub: sub };
+    var ultiWrap = document.createElement("div");
+    ultiWrap.className = "lquiz-ulti-wrap";
+    var ultiMeter = document.createElement("div");
+    ultiMeter.className = "lquiz-ulti-meter";
+    var ultiLbl = document.createElement("span");
+    ultiLbl.className = "lquiz-ulti-label";
+    ultiLbl.textContent = "Ulti";
+    var ultiSegsWrap = document.createElement("div");
+    ultiSegsWrap.className = "lquiz-ulti-segs";
+    var ultiSegs = [];
+    for (var sg = 0; sg < MAX_ENERGY; sg++) {
+      var seg = document.createElement("span");
+      seg.className = "lquiz-ulti-seg";
+      ultiSegs.push(seg);
+      ultiSegsWrap.appendChild(seg);
     }
-    var atkAct = makeActionBtn(ICON_ATTACK, "Serang");
-    var shdAct = makeActionBtn(ICON_SHIELD, "Perisai");
-    var ultAct = makeActionBtn(ICON_ULTI, "Ulti");
-    actionBar.appendChild(heroBox);
-    actionBar.appendChild(atkAct.el);
-    actionBar.appendChild(shdAct.el);
-    actionBar.appendChild(ultAct.el);
+    var ultiCountEl = document.createElement("span");
+    ultiCountEl.className = "lquiz-ulti-count";
+    ultiMeter.appendChild(ultiLbl);
+    ultiMeter.appendChild(ultiSegsWrap);
+    ultiMeter.appendChild(ultiCountEl);
 
-    qCard.appendChild(hudRow);
+    var combatBtns = document.createElement("div");
+    combatBtns.className = "lquiz-combat-btns";
+    var strategyBtn = document.createElement("button");
+    strategyBtn.type = "button";
+    strategyBtn.className = "lquiz-btn-tactic";
+    strategyBtn.innerHTML = ICON_ATTACK + "<span>Strategi</span>";
+
+    var ultLaunchBtn = document.createElement("button");
+    ultLaunchBtn.type = "button";
+    ultLaunchBtn.className = "lquiz-btn-ulti";
+    ultLaunchBtn.innerHTML = ICON_ULTI + "<span>Lepas Ulti</span>";
+
+    combatBtns.appendChild(strategyBtn);
+    combatBtns.appendChild(ultLaunchBtn);
+    ultiWrap.appendChild(ultiMeter);
+    ultiWrap.appendChild(combatBtns);
+
+    combatBar.appendChild(heroBox);
+    combatBar.appendChild(ultiWrap);
+
+    qCard.appendChild(qHead);
     qCard.appendChild(progTrack);
-    qCard.appendChild(typeBadge);
     qCard.appendChild(qBox);
     qCard.appendChild(interactiveSlot);
     qCard.appendChild(fbBox);
-    qCard.appendChild(actionBar);
+    qCard.appendChild(combatBar);
 
-    // Panel pilih target (Serang / Ulti)
+    // Overlay Jeda Bersih (menutupi kartu soal saat Solo dijeda atau Mabar dijeda Moderator)
+    var pauseOverlay = document.createElement("div");
+    pauseOverlay.className = "lquiz-pause-overlay hidden";
+    pauseOverlay.setAttribute("role", "dialog");
+    pauseOverlay.setAttribute("aria-modal", "true");
+    var pauseIco = document.createElement("div");
+    pauseIco.className = "lquiz-pause-ico";
+    pauseIco.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
+    var pauseTitle = document.createElement("h4");
+    pauseTitle.className = "lquiz-pause-title";
+    pauseTitle.textContent = "Permainan Dijeda";
+    var pauseDesc = document.createElement("p");
+    pauseDesc.className = "lquiz-pause-desc";
+    pauseDesc.textContent = "Timer berhenti sejenak. Klik Lanjutkan saat siap.";
+    var pauseResumeBtn = document.createElement("button");
+    pauseResumeBtn.type = "button";
+    pauseResumeBtn.className = "btn btn-primary btn-sm lquiz-pause-resume";
+    pauseResumeBtn.textContent = "Lanjutkan";
+    pauseOverlay.appendChild(pauseIco);
+    pauseOverlay.appendChild(pauseTitle);
+    pauseOverlay.appendChild(pauseDesc);
+    pauseOverlay.appendChild(pauseResumeBtn);
+    qCard.appendChild(pauseOverlay);
+
+    // Panel Overlay Strategi & Pilih Target
     var powerOverlay = document.createElement("div");
     powerOverlay.className = "lquiz-power-panel hidden";
 
@@ -514,32 +606,24 @@ window.LenteraGames["lentera-quiz"] = (function () {
     root.appendChild(stageBreakBox);
     mountEl.appendChild(root);
 
-    // Ikon karakter aktif pada bar aksi (sprite proyek; fallback inisial)
+    // Ikon karakter aktif pada bar status tempur
     function drawHero() {
-      try {
-        var dpr = Math.min(3, window.devicePixelRatio || 1);
-        heroCanvas.width = Math.round(34 * dpr);
-        heroCanvas.height = Math.round(50 * dpr);
-        var ctx = heroCanvas.getContext("2d");
-        if (!ctx || !window.LenteraSprite || typeof window.LenteraSprite.drawCharacter !== "function") throw new Error("no sprite");
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.clearRect(0, 0, 34, 50);
-        window.LenteraSprite.drawCharacter(ctx, { x: 2, y: 0, w: 30, h: 46, animState: "idle", phase: 0, facing: 1, character: charInfo });
-      } catch (e) {
-        if (heroCanvas.parentNode === heroBox) {
-          var fb = document.createElement("span");
-          fb.className = "lquiz-hero-fallback";
-          fb.style.background = charInfo.primary;
-          fb.style.color = charInfo.accent;
-          fb.textContent = String(charInfo.name || "?").charAt(0).toUpperCase();
-          heroBox.replaceChild(fb, heroCanvas);
-        }
+      var U = window.LenteraUtils;
+      if (U && typeof U.drawSpriteCanvas === "function" && U.drawSpriteCanvas(heroCanvas, charInfo, 36, 46, "idle", 0)) {
+        return;
+      }
+      if (heroCanvas.parentNode === heroBox) {
+        var fb = document.createElement("span");
+        fb.className = "lquiz-hero-fallback";
+        fb.style.background = charInfo.primary;
+        fb.style.color = charInfo.accent;
+        fb.textContent = String(charInfo.name || "?").charAt(0).toUpperCase();
+        heroBox.replaceChild(fb, heroCanvas);
       }
     }
     drawHero();
-    // Lembar sprite dimuat asinkron; gambar ulang sesaat setelah mount
-    var heroRedraw1 = setTimeout(function () { if (heroCanvas.parentNode === heroBox) drawHero(); }, 500);
-    var heroRedraw2 = setTimeout(function () { if (heroCanvas.parentNode === heroBox) drawHero(); }, 1600);
+    var heroRedraw1 = setTimeout(function () { if (heroCanvas.parentNode === heroBox) drawHero(); }, 400);
+    var heroRedraw2 = setTimeout(function () { if (heroCanvas.parentNode === heroBox) drawHero(); }, 1400);
 
     // ----------------------------------------------------------- Utilitas
     function currentStageNum() {
@@ -553,6 +637,7 @@ window.LenteraGames["lentera-quiz"] = (function () {
     function clearTimers() {
       if (timerId) { clearInterval(timerId); timerId = null; }
       if (autoNextTimer) { clearTimeout(autoNextTimer); autoNextTimer = null; }
+      if (strategyTimer) { clearInterval(strategyTimer); strategyTimer = null; }
     }
 
     function showAlert(msg, isDanger) {
@@ -560,7 +645,23 @@ window.LenteraGames["lentera-quiz"] = (function () {
       alertBar.classList.remove("hidden", "alert-danger", "alert-ok");
       alertBar.classList.add(isDanger ? "alert-danger" : "alert-ok");
       if (alertTimer) clearTimeout(alertTimer);
-      alertTimer = setTimeout(function () { alertBar.classList.add("hidden"); }, 3600);
+      alertTimer = setTimeout(function () {
+        alertTimer = null;
+        if (state === "ended") return;
+        alertBar.classList.add("hidden");
+      }, 3600);
+    }
+
+    function pulseCardClass(cls, ms) {
+      if (!qCard || state === "ended") return;
+      if (pulseTimer) { clearTimeout(pulseTimer); pulseTimer = null; }
+      qCard.classList.remove("is-entering", "is-shaking", "is-correct-glow");
+      void qCard.offsetWidth;
+      qCard.classList.add(cls);
+      pulseTimer = setTimeout(function () {
+        pulseTimer = null;
+        if (qCard && state !== "ended") qCard.classList.remove(cls);
+      }, ms || 420);
     }
 
     function coinsNow() { return Math.round(coinsFromCorrect) + levelsDone * COIN_LEVEL_BONUS; }
@@ -590,6 +691,8 @@ window.LenteraGames["lentera-quiz"] = (function () {
         qCard.dataset.attackChar = charInfo.fxId;
         if (attackAttrTimer) clearTimeout(attackAttrTimer);
         attackAttrTimer = setTimeout(function () {
+          attackAttrTimer = null;
+          if (state === "ended" || !qCard) return;
           delete qCard.dataset.attackChar;
           attackFxActive = false;
           syncShieldAttr();
@@ -605,41 +708,49 @@ window.LenteraGames["lentera-quiz"] = (function () {
     function refreshActions() {
       var live = isMabar && state === "playing" && !isTransitioning;
       var hasEnergy = energy > 0;
-      atkAct.el.disabled = !(live && hasEnergy);
-      shdAct.el.disabled = !(live && hasEnergy && !hasSecretShield);
-      ultAct.el.disabled = !(live && (ultiCharge >= MAX_ENERGY || (hasEnergy && ultiCharge < MAX_ENERGY)));
-      atkAct.el.classList.toggle("lquiz-ready", live && hasEnergy);
-      shdAct.el.classList.toggle("lquiz-ready", live && hasEnergy && !hasSecretShield);
-      shdAct.el.classList.toggle("lquiz-on", hasSecretShield);
-      ultAct.el.classList.toggle("lquiz-ready", live && (ultiCharge >= MAX_ENERGY || hasEnergy));
+      for (var i = 0; i < ultiSegs.length; i++) {
+        ultiSegs[i].classList.toggle("filled", i < ultiCharge);
+      }
+      ultiCountEl.textContent = ultiCharge + "/" + MAX_ENERGY;
+
       if (!isMabar) {
-        atkAct.sub.textContent = "Mabar";
-        shdAct.sub.textContent = "Mabar";
-        ultAct.sub.textContent = "Mabar";
-        energyEl.textContent = "Mode Mabar";
+        energyEl.textContent = "Mode Solo";
+        shieldSlot.classList.remove("is-active");
+        shieldText.textContent = "Perisai: Mabar";
+        strategyBtn.disabled = true;
+        ultLaunchBtn.disabled = true;
+        ultLaunchBtn.classList.remove("is-charged");
+        ultLaunchBtn.innerHTML = ICON_ULTI + "<span>Ulti Mabar</span>";
         return;
       }
-      atkAct.sub.textContent = hasEnergy ? "Siap" : "Butuh energi";
-      shdAct.sub.textContent = hasSecretShield ? "Aktif" : (hasEnergy ? "Siap" : "Butuh energi");
-      ultAct.sub.textContent = ultiCharge >= MAX_ENERGY ? "Lepas!" : (ultiCharge + " / " + MAX_ENERGY);
+
       energyEl.textContent = "Energi: " + energy;
-      atkAct.el.title = "Ambil 10% poin lawan (maks 150). Butuh 1 energi.";
-      shdAct.el.title = "Tahan satu serangan lawan secara tersembunyi. Butuh 1 energi.";
-      ultAct.el.title = "Isi 1 energi ke Ulti; di 3/3 lepaskan Ulti yang menembus perisai.";
+      shieldSlot.classList.toggle("is-active", hasSecretShield);
+      shieldText.textContent = hasSecretShield ? "Perisai Aktif" : "Perisai Kosong";
+
+      strategyBtn.disabled = !(live && (hasEnergy || ultiCharge >= MAX_ENERGY));
+      ultLaunchBtn.disabled = !(live && (ultiCharge >= MAX_ENERGY || hasEnergy));
+      ultLaunchBtn.classList.toggle("is-charged", ultiCharge >= MAX_ENERGY);
+      ultLaunchBtn.innerHTML = ICON_ULTI + "<span>" + (ultiCharge >= MAX_ENERGY ? "Lepas Ulti!" : "Isi Ulti") + "</span>";
+      strategyBtn.title = "Buka pilihan Serang, Perisai, atau Ulti";
+      ultLaunchBtn.title = ultiCharge >= MAX_ENERGY
+        ? "Lepaskan Ulti yang menembus perisai lawan (20% maks 350)."
+        : "Isi 1 energi ke bar Ulti (" + ultiCharge + "/3).";
+    }
+
+    function syncTimerPillStyle() {
+      timerTextEl.textContent = timeLeft + " dtk";
+      timerBadge.classList.toggle("lquiz-timer-urgent", timeLeft <= 5 && timeLeft > 0);
+      timerBadge.classList.toggle("lquiz-timer-warn", timeLeft > 5 && timeLeft < 8);
     }
 
     function pushHud() {
       var st = currentStageNum();
       var inStageIdx = Math.min((index % qPerStage) + 1, qPerStage);
-      chipLevel.val.textContent = st + "/" + stageCount;
-      chipQ.val.textContent = inStageIdx + "/" + qPerStage;
-      chipTime.val.textContent = timeLeft + " dtk";
-      chipScore.val.textContent = String(score);
-      chipCombo.el.classList.toggle("hidden", !(streak > 1));
-      chipCombo.val.textContent = "x" + streak;
+      syncTimerPillStyle();
       if (cfg.onHudUpdate) {
         cfg.onHudUpdate({
-          progress: "Level " + st + "/" + stageCount + " | Soal " + inStageIdx + "/" + qPerStage,
+          progress: "Stg " + st + "/" + stageCount + " \u00b7 " + inStageIdx + "/" + qPerStage,
           score: score,
           lives: null,
           combo: streak,
@@ -647,6 +758,41 @@ window.LenteraGames["lentera-quiz"] = (function () {
         });
       }
       refreshActions();
+    }
+
+    function emitSnapshot() {
+      if (state === "ended" || typeof cfg.onSnapshot !== "function") return;
+      var nextIdx = (state === "feedback" || state === "stage-break") ? Math.min(questions.length, index + 1) : index;
+      cfg.onSnapshot({
+        uid: cfg.uid || "solo",
+        gameType: cfg.gameType || "lentera-quiz",
+        subject: cfg.subject || "indonesia",
+        stageCount: stageCount,
+        questionsPerStage: qPerStage,
+        difficulty: cfg.difficulty || "sedang",
+        timePerQuestion: cfg.timePerQuestion,
+        scoreMultiplier: coinMult,
+        seed: cfg.seed || "",
+        roomCode: cfg.roomCode || "",
+        isMabar: isMabar,
+        questions: isMabar ? undefined : questions,
+        currentIndex: nextIdx,
+        score: score,
+        streak: streak,
+        bestStreak: bestStreak,
+        correctCount: correctCount,
+        wrongCount: wrongCount,
+        timeLeft: timeLeft,
+        coinsFromCorrect: coinsFromCorrect,
+        levelsDone: levelsDone,
+        energy: energy,
+        hasSecretShield: hasSecretShield,
+        ultiCharge: ultiCharge,
+        immuneUntil: immuneUntil,
+        character: charInfo,
+        playerName: cfg.playerName || "Pemain",
+        savedAt: Date.now()
+      });
     }
 
     function syncScore(force) {
@@ -658,12 +804,18 @@ window.LenteraGames["lentera-quiz"] = (function () {
           finished: state === "ended"
         }, Boolean(force));
       }
+      if (force) emitSnapshot();
     }
 
     // === Menerima Serangan / Ulti dari Pemain Lain via RTDB ===
     function handleIncomingEvent(ev) {
       if (!ev || state === "ended") return;
       var now = Date.now();
+
+      if (ev.type === "mod-warn") {
+        showAlert(ev.message || "Peringatan Moderator: tetap fokus di layar kuis.", true);
+        return;
+      }
 
       if (ev.type === "shield-blocked") {
         showAlert("Seranganmu ke " + (ev.fromName || "lawan") + " tertahan Perisai Rahasia!", true);
@@ -703,6 +855,7 @@ window.LenteraGames["lentera-quiz"] = (function () {
         immuneUntil = now + 25000; // Kebal 25 detik setelah kena serang
 
         CORE.Sound.wrong();
+        pulseCardClass("is-shaking", 400);
         if (isUlti) {
           root.classList.add("lquiz-ultied");
           setTimeout(function () { root.classList.remove("lquiz-ultied"); }, 2800);
@@ -728,7 +881,8 @@ window.LenteraGames["lentera-quiz"] = (function () {
       if (ev.type === "steal-reward") {
         var gained = Math.max(0, Math.min(350, Number(ev.points) || 0));
         score += gained;
-        CORE.Sound.correct();
+        CORE.Sound.correct(streak || 1);
+        pulseCardClass("is-correct-glow", 480);
         showAlert((ev.isUlti ? "ULTI" : "Serangan") + " sukses ke " + (ev.fromName || "target") + "! +" + gained + " poin.", false);
         pushHud();
         syncScore(true);
@@ -739,8 +893,7 @@ window.LenteraGames["lentera-quiz"] = (function () {
       unsubEvents = FB.subscribeQuizEvents(cfg.roomCode, cfg.uid, handleIncomingEvent);
     }
 
-    // === Panel Pilih Target Serang / Ulti ===
-    // onDone(sent): sent=true bila serangan benar-benar dikirim (sumber daya dipakai), false bila dibatalkan.
+    // === Panel Pilih Target Serang / Ulti (Kartu Lawan Ramah Jempol) ===
     function openTargetPicker(isUlti, onDone) {
       var rivals = (typeof cfg.getOpponents === "function" ? cfg.getOpponents() : [])
         .filter(function (p) { return p.uid !== cfg.uid && !p.kicked; })
@@ -748,9 +901,12 @@ window.LenteraGames["lentera-quiz"] = (function () {
         .slice(0, 8);
 
       powerOverlay.textContent = "";
+      var head = document.createElement("div");
+      head.className = "lquiz-strategy-head";
       var h = document.createElement("h4");
-      h.textContent = isUlti ? "Pilih target Ulti" : "Pilih target serangan";
-      powerOverlay.appendChild(h);
+      h.textContent = isUlti ? "Pilih Target Ulti" : "Pilih Target Serangan";
+      head.appendChild(h);
+      powerOverlay.appendChild(head);
 
       if (!rivals.length) {
         var note = document.createElement("p");
@@ -763,20 +919,44 @@ window.LenteraGames["lentera-quiz"] = (function () {
         return;
       }
 
+      var charList = (window.LENTERA_CONFIG && Array.isArray(window.LENTERA_CONFIG.CHARACTERS)) ? window.LENTERA_CONFIG.CHARACTERS : [];
       var list = document.createElement("div");
       list.className = "lquiz-target-list";
       var picked = false;
       rivals.forEach(function (rv) {
+        var chObj = charList.filter(function (c) { return c.id === rv.characterId; })[0];
         var btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "option-btn";
+        btn.className = "lquiz-target-card";
+
+        var av = document.createElement("span");
+        av.className = "lquiz-target-avatar";
+        if (chObj && chObj.avatar) {
+          var img = document.createElement("img");
+          img.src = chObj.avatar;
+          img.alt = "";
+          img.onerror = function () { av.textContent = String(rv.name || "P").charAt(0).toUpperCase(); };
+          av.appendChild(img);
+        } else {
+          av.textContent = String(rv.name || "P").charAt(0).toUpperCase();
+        }
+
+        var info = document.createElement("span");
+        info.className = "lquiz-target-info";
         var nm = document.createElement("strong");
-        nm.style.flex = "1";
         nm.textContent = rv.name || "Pemain";
-        var sc = document.createElement("span");
-        sc.textContent = String(rv.score || 0) + " poin";
-        btn.appendChild(nm);
-        btn.appendChild(sc);
+        var sc = document.createElement("small");
+        sc.textContent = String(Number(rv.score) || 0) + " poin \u00b7 Stage " + (rv.stage || 1);
+        info.appendChild(nm);
+        info.appendChild(sc);
+
+        var act = document.createElement("span");
+        act.className = "lquiz-target-act";
+        act.textContent = isUlti ? "Ulti -20%" : "Serang -10%";
+
+        btn.appendChild(av);
+        btn.appendChild(info);
+        btn.appendChild(act);
         btn.addEventListener("click", function () {
           if (picked) return;
           picked = true;
@@ -797,7 +977,7 @@ window.LenteraGames["lentera-quiz"] = (function () {
       var cancel = document.createElement("button");
       cancel.type = "button";
       cancel.className = "btn btn-outline btn-sm";
-      cancel.style.marginTop = "var(--space-2)";
+      cancel.style.alignSelf = "flex-start";
       cancel.textContent = "Batal";
       cancel.addEventListener("click", function () {
         if (picked) return;
@@ -807,9 +987,19 @@ window.LenteraGames["lentera-quiz"] = (function () {
       powerOverlay.appendChild(cancel);
     }
 
+    function resumeFromOverlay() {
+      if (state === "ended") return;
+      if (strategyTimer) { clearInterval(strategyTimer); strategyTimer = null; }
+      powerOverlay.classList.add("hidden");
+      qCard.classList.remove("hidden");
+      state = "playing";
+      pushHud();
+      startQuestionTimer();
+    }
+
     // Pemilihan target: waktu soal dibekukan, soal disembunyikan sementara.
     function beginTargetPick(isUlti) {
-      if (!canAnswer() || !isMabar) return;
+      if ((state !== "playing" && state !== "powerup") || !isMabar) return;
       state = "powerup";
       clearTimers();
       refreshActions();
@@ -829,25 +1019,160 @@ window.LenteraGames["lentera-quiz"] = (function () {
       });
     }
 
-    atkAct.el.addEventListener("click", function () {
-      if (!canAnswer() || !isMabar || energy < 1) return;
-      CORE.Sound.unlock();
-      beginTargetPick(false);
-    });
-
-    shdAct.el.addEventListener("click", function () {
-      if (!canAnswer() || !isMabar || energy < 1 || hasSecretShield) return;
-      CORE.Sound.unlock();
-      energy -= 1;
-      hasSecretShield = true;
-      syncShieldAttr();
-      CORE.Sound.shield();
-      playSkillFx("shield");
-      showAlert("Perisai Rahasia diaktifkan!", false);
+    // Overlay Strategi: 3 kartu taktis sejajar (Serang / Perisai / Ulti) + hitung mundur 6 detik
+    function openStrategyOverlay() {
+      if (!canAnswer() || !isMabar) return;
+      if (energy < 1 && ultiCharge < MAX_ENERGY) return;
+      state = "powerup";
+      clearTimers();
       refreshActions();
+      qCard.classList.add("hidden");
+      powerOverlay.classList.remove("hidden");
+      powerOverlay.textContent = "";
+
+      var secLeft = 6;
+      var head = document.createElement("div");
+      head.className = "lquiz-strategy-head";
+      var h = document.createElement("h4");
+      h.textContent = "Pilih Strategi Tempur";
+      var timerSpan = document.createElement("span");
+      timerSpan.className = "lquiz-strategy-timer";
+      timerSpan.textContent = "Otomatis tutup " + secLeft + " dtk";
+      head.appendChild(h);
+      head.appendChild(timerSpan);
+
+      var track = document.createElement("div");
+      track.className = "lquiz-countdown-track";
+      var fill = document.createElement("div");
+      fill.className = "lquiz-countdown-fill";
+      track.appendChild(fill);
+
+      var grid = document.createElement("div");
+      grid.className = "lquiz-strategy-grid";
+
+      function makeCard(iconSvg, title, desc, costLabel, disabled, isUltiCard, onClick) {
+        var c = document.createElement("button");
+        c.type = "button";
+        c.className = "lquiz-strategy-card" + (isUltiCard ? " is-ulti-card" : "");
+        c.disabled = Boolean(disabled);
+        var ico = document.createElement("span");
+        ico.className = "lquiz-strategy-ico";
+        ico.innerHTML = iconSvg;
+        var st = document.createElement("strong");
+        st.textContent = title;
+        var sm = document.createElement("small");
+        sm.textContent = desc;
+        var badge = document.createElement("span");
+        badge.className = "lquiz-strategy-cost";
+        badge.textContent = costLabel;
+        c.appendChild(ico);
+        c.appendChild(st);
+        c.appendChild(sm);
+        c.appendChild(badge);
+        c.addEventListener("click", onClick);
+        return c;
+      }
+
+      var cardAtk = makeCard(
+        ICON_ATTACK,
+        "Serang",
+        "Ambil 10% poin lawan (maks 150)",
+        energy >= 1 ? "1 Energi" : "Energi habis",
+        energy < 1,
+        false,
+        function () {
+          if (strategyTimer) { clearInterval(strategyTimer); strategyTimer = null; }
+          CORE.Sound.unlock();
+          beginTargetPick(false);
+        }
+      );
+
+      var cardShd = makeCard(
+        ICON_SHIELD,
+        "Perisai",
+        "Tahan 1 serangan lawan diam-diam",
+        hasSecretShield ? "Sudah Aktif" : (energy >= 1 ? "1 Energi" : "Energi habis"),
+        energy < 1 || hasSecretShield,
+        false,
+        function () {
+          if (strategyTimer) { clearInterval(strategyTimer); strategyTimer = null; }
+          CORE.Sound.unlock();
+          energy = Math.max(0, energy - 1);
+          hasSecretShield = true;
+          syncShieldAttr();
+          CORE.Sound.shield();
+          playSkillFx("shield");
+          showAlert("Perisai Rahasia diaktifkan!", false);
+          resumeFromOverlay();
+        }
+      );
+
+      var ultReady = ultiCharge >= MAX_ENERGY;
+      var cardUlt = makeCard(
+        ICON_ULTI,
+        "Ulti",
+        ultReady ? "Tembus perisai, ambil 20% poin (maks 350)" : "Isi 1 segmen bar energi Ulti",
+        ultReady ? "SIAP LEPAS" : ("1 Energi (" + ultiCharge + "/" + MAX_ENERGY + ")"),
+        !ultReady && energy < 1,
+        true,
+        function () {
+          if (strategyTimer) { clearInterval(strategyTimer); strategyTimer = null; }
+          CORE.Sound.unlock();
+          if (ultiCharge >= MAX_ENERGY) {
+            beginTargetPick(true);
+            return;
+          }
+          energy = Math.max(0, energy - 1);
+          ultiCharge = Math.min(MAX_ENERGY, ultiCharge + 1);
+          CORE.Sound.select();
+          if (ultiCharge >= MAX_ENERGY) {
+            showAlert("Ulti penuh! Pilih target sekarang.", false);
+            beginTargetPick(true);
+          } else {
+            showAlert("Energi Ulti terisi (" + ultiCharge + "/" + MAX_ENERGY + ").", false);
+            resumeFromOverlay();
+          }
+        }
+      );
+
+      grid.appendChild(cardAtk);
+      grid.appendChild(cardShd);
+      grid.appendChild(cardUlt);
+
+      var closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "btn btn-outline btn-sm";
+      closeBtn.style.alignSelf = "flex-start";
+      closeBtn.textContent = "Simpan Energi & Lanjut";
+      closeBtn.addEventListener("click", resumeFromOverlay);
+
+      powerOverlay.appendChild(head);
+      powerOverlay.appendChild(track);
+      powerOverlay.appendChild(grid);
+      powerOverlay.appendChild(closeBtn);
+
+      strategyTimer = setInterval(function () {
+        if (state !== "powerup") {
+          clearInterval(strategyTimer);
+          strategyTimer = null;
+          return;
+        }
+        secLeft -= 1;
+        if (secLeft <= 0) {
+          resumeFromOverlay();
+          return;
+        }
+        timerSpan.textContent = "Otomatis tutup " + secLeft + " dtk";
+      }, 1000);
+    }
+
+    strategyBtn.addEventListener("click", function () {
+      if (!canAnswer() || !isMabar) return;
+      CORE.Sound.unlock();
+      openStrategyOverlay();
     });
 
-    ultAct.el.addEventListener("click", function () {
+    ultLaunchBtn.addEventListener("click", function () {
       if (!canAnswer() || !isMabar) return;
       CORE.Sound.unlock();
       if (ultiCharge >= MAX_ENERGY) {
@@ -891,6 +1216,8 @@ window.LenteraGames["lentera-quiz"] = (function () {
           btn.appendChild(txtEl);
           btn.addEventListener("click", function () {
             if (!canAnswer()) return;
+            CORE.Sound.unlock();
+            CORE.Sound.select();
             var allBtns = optList.querySelectorAll(".option-btn");
             allBtns.forEach(function (b, i) {
               b.disabled = true;
@@ -1119,7 +1446,7 @@ window.LenteraGames["lentera-quiz"] = (function () {
         if (state !== "playing" || isTransitioning) return;
         timeLeft -= 1;
         pushHud();
-        timerBadge.classList.toggle("lquiz-timer-urgent", timeLeft <= 5 && timeLeft > 0);
+        if (timeLeft > 0 && timeLeft % 2 === 0) emitSnapshot();
         if (timeLeft <= 5 && timeLeft > 0) CORE.Sound.tick();
         if (timeLeft <= 0) {
           evaluateAnswer(false, true);
@@ -1131,11 +1458,11 @@ window.LenteraGames["lentera-quiz"] = (function () {
       state = "playing";
       isTransitioning = false;
       transitionToken += 1; // batalkan sisa timeout transisi sebelumnya
-      timerBadge.classList.remove("lquiz-timer-urgent");
+      timerBadge.classList.remove("lquiz-timer-urgent", "lquiz-timer-warn");
       var q = questions[index];
       var stageIdx = index % qPerStage;
       progFill.style.width = Math.round((stageIdx / qPerStage) * 100) + "%";
-      typeBadge.textContent = (TYPE_LABELS[q.type] || "Kuis") + (q.topic ? (" | " + q.topic) : "");
+      typeBadge.textContent = (TYPE_LABELS[q.type] || "Kuis") + (q.topic ? (" \u00b7 " + q.topic) : "");
       fbBox.classList.add("hidden");
       fbBox.classList.remove("lquiz-fb-ok", "lquiz-fb-bad");
       if (fbBar.parentNode) fbBar.parentNode.removeChild(fbBar);
@@ -1147,9 +1474,16 @@ window.LenteraGames["lentera-quiz"] = (function () {
 
       CONTENT.renderRichText(promptEl, q.prompt);
       renderInteractive(q);
+      pulseCardClass("is-entering", 300);
 
-      timeLeft = getTimerSeconds(q.type, cfg.difficulty);
+      if (pendingResumeTime > 0) {
+        timeLeft = pendingResumeTime;
+        pendingResumeTime = 0;
+      } else {
+        timeLeft = getTimerSeconds(q.type, cfg.difficulty);
+      }
       pushHud();
+      emitSnapshot();
       startQuestionTimer();
     }
 
@@ -1168,7 +1502,7 @@ window.LenteraGames["lentera-quiz"] = (function () {
       isTransitioning = true;
       state = "feedback";
       clearTimers();
-      timerBadge.classList.remove("lquiz-timer-urgent");
+      timerBadge.classList.remove("lquiz-timer-urgent", "lquiz-timer-warn");
       CORE.Sound.unlock();
 
       var q = questions[index];
@@ -1182,16 +1516,18 @@ window.LenteraGames["lentera-quiz"] = (function () {
         var gain = 100 + Math.min(60, timeLeft * 2) + Math.min(80, (streak - 1) * 15);
         score += gain;
         coinsFromCorrect += COIN_PER_CORRECT * coinMult;
-        CORE.Sound.correct();
+        CORE.Sound.correct(streak);
+        pulseCardClass("is-correct-glow", 480);
         titleText = "Benar +" + gain + " poin" + (streak >= 3 ? (" | Beruntun x" + streak) : "") + " | Koin sesi " + coinsNow();
         if (isMabar && streak > 0 && streak % 3 === 0 && index + 1 < questions.length && energy < MAX_ENERGY * 2) {
           energy += 1;
-          showAlert("Energi Aksi +1. Gunakan Serang, Perisai, atau Ulti di bar bawah.", false);
+          showAlert("Energi Aksi +1! Ketuk Strategi di bar bawah.", false);
         }
       } else {
         wrongCount += 1;
         streak = 0;
         CORE.Sound.wrong();
+        pulseCardClass("is-shaking", 400);
         if (CORE.Haptics) CORE.Haptics.vibrate(50);
         titleText = timedOut ? "Waktu habis" : "Belum tepat";
       }
@@ -1259,6 +1595,7 @@ window.LenteraGames["lentera-quiz"] = (function () {
       state = "stage-break";
       isTransitioning = true;
       clearTimers();
+      if (typeof CORE.Sound.stageClear === "function") CORE.Sound.stageClear();
       refreshActions();
       qCard.classList.add("hidden");
       stageBreakBox.classList.remove("hidden");
@@ -1349,16 +1686,102 @@ window.LenteraGames["lentera-quiz"] = (function () {
       var target = btns[map[e.code]];
       if (target && !target.disabled) { e.preventDefault(); target.click(); }
     }
+    function onUnloadSnapshot() { emitSnapshot(); }
+    window.addEventListener("pagehide", onUnloadSnapshot);
     document.addEventListener("keydown", onQuizKey);
 
+    var externalPaused = false;
+    var pausedFromState = "playing";
+
+    function applyPauseUI(paused, byModerator) {
+      qCard.classList.toggle("is-paused", Boolean(paused));
+      pauseOverlay.classList.toggle("hidden", !paused);
+      if (byModerator) {
+        pauseTitle.textContent = "Permainan Dijeda Moderator";
+        pauseDesc.textContent = "Moderator menjeda seluruh peserta sementara. Timer akan lanjut otomatis saat Moderator menekan Lanjutkan Semua.";
+        pauseResumeBtn.classList.add("hidden");
+      } else {
+        pauseTitle.textContent = "Permainan Dijeda";
+        pauseDesc.textContent = "Timer berhenti di sisa " + timeLeft + " detik. Tekan Lanjutkan untuk kembali menjawab.";
+        pauseResumeBtn.classList.remove("hidden");
+      }
+    }
+
+    function pauseSolo() {
+      if (isMabar || state !== "playing" || isTransitioning) return false;
+      pausedFromState = "playing";
+      state = "paused";
+      clearTimers();
+      applyPauseUI(true, false);
+      emitSnapshot();
+      if (typeof cfg.onPauseChange === "function") cfg.onPauseChange(true);
+      return true;
+    }
+
+    function resumeSolo() {
+      if (isMabar || state !== "paused" || externalPaused) return false;
+      state = "playing";
+      applyPauseUI(false, false);
+      pushHud();
+      startQuestionTimer();
+      if (typeof cfg.onPauseChange === "function") cfg.onPauseChange(false);
+      return false;
+    }
+
+    function setExternalPause(paused) {
+      var next = Boolean(paused);
+      if (state === "ended" || next === externalPaused) return;
+      externalPaused = next;
+      if (next) {
+        pausedFromState = state === "paused" ? pausedFromState : state;
+        state = "paused";
+        clearTimers();
+        if (!powerOverlay.classList.contains("hidden")) powerOverlay.classList.add("hidden");
+        applyPauseUI(true, true);
+        if (typeof cfg.onPauseChange === "function") cfg.onPauseChange(true);
+      } else {
+        applyPauseUI(false, false);
+        if (pausedFromState === "feedback") {
+          state = "feedback";
+          isTransitioning = true;
+          advanceIndex();
+        } else if (pausedFromState === "stage-break") {
+          state = "playing";
+          isTransitioning = false;
+          stageBreakBox.classList.add("hidden");
+          qCard.classList.remove("hidden");
+          renderQuestion();
+        } else {
+          state = "playing";
+          isTransitioning = false;
+          pushHud();
+          startQuestionTimer();
+        }
+        if (typeof cfg.onPauseChange === "function") cfg.onPauseChange(false);
+      }
+    }
+
+    pauseResumeBtn.addEventListener("click", function () {
+      if (isMabar || state !== "paused" || externalPaused) return;
+      CORE.Sound.unlock();
+      CORE.Sound.select();
+      resumeSolo();
+    });
+
+    if (hasSecretShield) syncShieldAttr();
     renderQuestion();
+    if (cfg.paused && isMabar) {
+      setExternalPause(true);
+    }
 
     return {
       getProtectedContainer: function () { return qCard; },
       applyPenalty: applyPenalty,
+      setExternalPause: setExternalPause,
       togglePause: function () {
-        if (state === "playing" && !isTransitioning) { state = "paused"; return true; }
-        if (state === "paused") { state = "playing"; return false; }
+        if (isMabar || externalPaused) return externalPaused;
+        if (state === "playing" && !isTransitioning) return pauseSolo();
+        if (state === "paused") return resumeSolo();
         return false;
       },
       destroy: function () {
@@ -1366,7 +1789,9 @@ window.LenteraGames["lentera-quiz"] = (function () {
         isTransitioning = true;
         transitionToken += 1;
         clearTimers();
-        [alertTimer, fxTimer, attackAttrTimer, heroRedraw1, heroRedraw2].forEach(function (t) { if (t) clearTimeout(t); });
+        [alertTimer, fxTimer, attackAttrTimer, pulseTimer, heroRedraw1, heroRedraw2].forEach(function (t) { if (t) clearTimeout(t); });
+        alertTimer = fxTimer = attackAttrTimer = pulseTimer = heroRedraw1 = heroRedraw2 = null;
+        window.removeEventListener("pagehide", onUnloadSnapshot);
         document.removeEventListener("keydown", onQuizKey);
         if (unsubEvents) { unsubEvents(); unsubEvents = null; }
       }

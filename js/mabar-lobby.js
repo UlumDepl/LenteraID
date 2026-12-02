@@ -26,6 +26,161 @@ window.LenteraMabar = (function () {
   var stopPresence = null;
   var stopHostWatch = null;
   var confirmResolve = null;
+  var modActiveFilter = "all";
+  var warnCooldownMap = {};
+  var MABAR_ROOM_KEY = "lenteraid_mabar_active_room_v1";
+  var MABAR_PROGRESS_KEY = "lenteraid_mabar_progress_v1";
+  var heartbeatTimer = null;
+  var healthWatchTimer = null;
+  var hadRoomParticipants = false;
+  var lastProgressSig = "";
+  var lastProgressStamp = Date.now();
+  var autoClosingRoom = false;
+
+  var PLAYER_STALE_MS = (FB && FB.PLAYER_STALE_MS) || 45000;
+  var ROOM_STALL_MS = (FB && FB.ROOM_STALL_MS) || 3600000;
+  var WAITING_STALE_MS = (FB && FB.WAITING_STALE_MS) || 1800000;
+
+  function toTs(val) {
+    return (window.LenteraUtils && window.LenteraUtils.toMillis) ? window.LenteraUtils.toMillis(val) : (Number(val) || 0);
+  }
+
+  function isPlayerHeartbeatActive(player, nowMs) {
+    if (!player || player.kicked || player.finished) return false;
+    var now = nowMs || Date.now();
+    var seen = toTs(player.lastSeenAt) || toTs(player.updatedAt);
+    if (!seen) {
+      var created = toTs(activeRoomData && (activeRoomData.createdAt || activeRoomData.updatedAt));
+      return created > 0 && (now - created) <= PLAYER_STALE_MS;
+    }
+    return (now - seen) <= PLAYER_STALE_MS;
+  }
+
+  function countActivePlayersNow(nowMs) {
+    return (activePlayers || []).filter(function (p) { return isPlayerHeartbeatActive(p, nowMs); }).length;
+  }
+
+  function startRoomMonitors() {
+    stopRoomMonitors();
+    lastProgressStamp = Date.now();
+    lastProgressSig = "";
+    hadRoomParticipants = activePlayers.some(function (p) { return !p.kicked; });
+    if (activeRoomCode && currentUser && typeof FB.pingPlayerHeartbeat === "function") {
+      FB.pingPlayerHeartbeat(activeRoomCode, currentUser.uid);
+    }
+    heartbeatTimer = setInterval(function () {
+      if (!activeRoomCode || !currentUser) return;
+      if (typeof FB.pingPlayerHeartbeat === "function") {
+        FB.pingPlayerHeartbeat(activeRoomCode, currentUser.uid);
+      }
+    }, 18000);
+    healthWatchTimer = setInterval(function () {
+      evaluateAndEnforceRoomHealth();
+    }, 15000);
+  }
+
+  function stopRoomMonitors() {
+    if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+    if (healthWatchTimer) { clearInterval(healthWatchTimer); healthWatchTimer = null; }
+  }
+
+  function evaluateAndEnforceRoomHealth() {
+    if (!activeRoomCode || !activeRoomData || autoClosingRoom || localClosing) return;
+    var now = Date.now();
+    var status = String(activeRoomData.status || "waiting");
+    if (status === "finished" || status === "closed") return;
+
+    var sig = (activePlayers || []).map(function (p) {
+      return [p.uid, p.score || 0, p.stage || 1, p.missionsDone || 0, p.finished ? 1 : 0].join(":");
+    }).join("|");
+    if (sig && sig !== lastProgressSig) {
+      lastProgressSig = sig;
+      lastProgressStamp = now;
+    }
+
+    var nonKicked = (activePlayers || []).filter(function (p) { return !p.kicked; });
+    if (nonKicked.length > 0) hadRoomParticipants = true;
+
+    var activeUnfinished = nonKicked.filter(function (p) { return isPlayerHeartbeatActive(p, now); });
+    var created = toTs(activeRoomData.createdAt);
+    var updated = toTs(activeRoomData.updatedAt);
+    var started = toTs(activeRoomData.startedAt);
+    var roomProg = toTs(activeRoomData.lastProgressAt);
+    var refProg = Math.max(roomProg, started, updated, created, lastProgressStamp);
+
+    var closeReason = "";
+    if (refProg > 0 && (now - refProg) >= ROOM_STALL_MS) {
+      closeReason = "1 jam tanpa progres";
+    } else if (status === "waiting" && Math.max(updated, created, roomProg) > 0 && (now - Math.max(updated, created, roomProg)) >= WAITING_STALE_MS) {
+      closeReason = "Menunggu lebih dari 30 menit";
+    } else if ((status === "playing" || status === "preparing") && activeUnfinished.length === 0) {
+      if (nonKicked.length === 0 || nonKicked.every(function (p) { return !isPlayerHeartbeatActive(p, now); })) {
+        closeReason = "0 pemain aktif";
+      }
+    } else if (status === "waiting" && hadRoomParticipants && activeUnfinished.length === 0) {
+      if (activeRoomData.hostMode !== "moderator" || !isHost) {
+        closeReason = "0 pemain aktif di ruang tunggu";
+      }
+    }
+
+    if (!closeReason) return;
+    autoClosingRoom = true;
+    var closingCode = activeRoomCode;
+    Promise.resolve(typeof FB.closeAndCleanupRoom === "function" ? FB.closeAndCleanupRoom(closingCode, closeReason) : null)
+      .finally(function () {
+        if (activeRoomCode !== closingCode) return;
+        resetRoomState();
+        var msg = "Ruang " + closingCode + " ditutup otomatis (" + closeReason + ").";
+        if (typeof callbacks.onRoomClosed === "function") callbacks.onRoomClosed(msg);
+        else if (callbacks.onNotify) callbacks.onNotify(msg, "info");
+      });
+  }
+
+  function saveActiveRoomPersist(code) {
+    if (!code || !currentUser || !currentUser.uid) return;
+    var payload = JSON.stringify({ uid: currentUser.uid, roomCode: code, savedAt: Date.now() });
+    try { sessionStorage.setItem(MABAR_ROOM_KEY, payload); } catch (e) {}
+    try { localStorage.setItem(MABAR_ROOM_KEY, payload); } catch (e) {}
+  }
+
+  function loadActiveRoomPersist(uid) {
+    if (!uid) return null;
+    try {
+      var raw = sessionStorage.getItem(MABAR_ROOM_KEY) || localStorage.getItem(MABAR_ROOM_KEY);
+      if (!raw) return null;
+      var data = JSON.parse(raw);
+      if (!data || data.uid !== uid || !data.roomCode) return null;
+      if (Date.now() - (Number(data.savedAt) || 0) > 6 * 3600 * 1000) return null;
+      return data;
+    } catch (e) { return null; }
+  }
+
+  function clearActiveRoomPersist() {
+    try { sessionStorage.removeItem(MABAR_ROOM_KEY); } catch (e) {}
+    try { localStorage.removeItem(MABAR_ROOM_KEY); } catch (e) {}
+    try { sessionStorage.removeItem(MABAR_PROGRESS_KEY); } catch (e) {}
+    try { localStorage.removeItem(MABAR_PROGRESS_KEY); } catch (e) {}
+  }
+
+  function saveLocalProgress(snap) {
+    if (!snap || !snap.isMabar || !snap.roomCode || !snap.uid) return;
+    var payload = JSON.stringify(Object.assign({}, snap, { questions: undefined, savedAt: Date.now() }));
+    try { sessionStorage.setItem(MABAR_PROGRESS_KEY, payload); } catch (e) {}
+    try { localStorage.setItem(MABAR_PROGRESS_KEY, payload); } catch (e) {}
+  }
+
+  function readLocalProgress(roomCode, uid, seed) {
+    if (!roomCode || !uid) return null;
+    try {
+      var raw = sessionStorage.getItem(MABAR_PROGRESS_KEY) || localStorage.getItem(MABAR_PROGRESS_KEY);
+      if (!raw) return null;
+      var snap = JSON.parse(raw);
+      if (!snap || snap.roomCode !== roomCode || snap.uid !== uid) return null;
+      if (seed && snap.seed && snap.seed !== seed) return null;
+      if (Date.now() - (Number(snap.savedAt) || 0) > 6 * 3600 * 1000) return null;
+      return snap;
+    } catch (e) { return null; }
+  }
 
   var callbacks = {
     onStartSharedGame: null,
@@ -251,6 +406,16 @@ window.LenteraMabar = (function () {
     });
   }
 
+  function syncModPauseButton() {
+    var btn = document.getElementById("btn-mod-toggle-pause");
+    if (!btn) return;
+    var isPlaying = Boolean(activeRoomData && activeRoomData.status === "playing");
+    var isPaused = Boolean(activeRoomData && activeRoomData.paused);
+    btn.classList.toggle("hidden", !isHost || !isPlaying);
+    btn.classList.toggle("is-resuming", isPaused);
+    btn.textContent = isPaused ? "Lanjutkan Semua" : "Jeda Semua";
+  }
+
   function renderLeaderboardInto(container, playersList, limit, rankOffset) {
     if (!container) return;
     var sorted = sortPlayers(playersList);
@@ -337,52 +502,185 @@ window.LenteraMabar = (function () {
     }).length;
   }
 
-  function renderModeratorTableInto(container) {
+  function updateModeratorMetrics(activeList) {
+    var totalStages = Math.max(3, Number(activeRoomData && activeRoomData.stageCount) || 3);
+    var roomMax = Number((activeRoomData && activeRoomData.maxPlayers) || activeList.length || 2);
+    var total = activeList.length;
+    var safeCount = 0;
+    var watchCount = 0;
+    var suspectCount = 0;
+    var playingCount = 0;
+    var finishedCount = 0;
+    var progressSum = 0;
+    var stageSum = 0;
+
+    activeList.forEach(function (player) {
+      var st = ANTICHEAT.classify(player.cheatCount, player.awaySeconds);
+      if (st.level === "suspect") suspectCount += 1;
+      else if (st.level === "watch") watchCount += 1;
+      else safeCount += 1;
+
+      if (player.finished) {
+        finishedCount += 1;
+        progressSum += 100;
+        stageSum += totalStages;
+      } else {
+        playingCount += 1;
+        var stNum = Math.max(1, Math.min(totalStages, Number(player.stage) || 1));
+        stageSum += stNum;
+        progressSum += Math.round(((stNum - 1) / totalStages) * 100);
+      }
+    });
+
+    var flaggedCount = watchCount + suspectCount;
+    var avgPct = total > 0 ? Math.round(progressSum / total) : 0;
+    var avgStage = total > 0 ? (stageSum / total).toFixed(1) : "1.0";
+
+    var elActive = document.getElementById("mod-metric-active");
+    var elActiveSub = document.getElementById("mod-metric-active-sub");
+    var elIntegrity = document.getElementById("mod-metric-integrity");
+    var elIntegritySub = document.getElementById("mod-metric-integrity-sub");
+    var elProg = document.getElementById("mod-metric-progress");
+    var elProgSub = document.getElementById("mod-metric-progress-sub");
+
+    if (elActive) elActive.textContent = total + " / " + roomMax;
+    if (elActiveSub) elActiveSub.textContent = total ? (playingCount + " bermain \u00b7 " + finishedCount + " selesai") : "Menunggu peserta";
+    if (elIntegrity) elIntegrity.textContent = safeCount + " Aman \u00b7 " + flaggedCount + " Pantau";
+    if (elIntegritySub) elIntegritySub.textContent = suspectCount > 0 ? (suspectCount + " terindikasi curang") : (flaggedCount > 0 ? (watchCount + " perlu pantauan") : "Semua terpantau aman");
+    if (elProg) elProg.textContent = avgPct + "%";
+    if (elProgSub) elProgSub.textContent = "Rata-rata Stage " + avgStage + " / " + totalStages;
+
+    var counts = { all: total, playing: playingCount, flagged: flaggedCount, finished: finishedCount };
+    Object.keys(counts).forEach(function (k) {
+      var badge = document.querySelector('[data-mod-count="' + k + '"]');
+      if (badge) badge.textContent = String(counts[k]);
+    });
+  }
+
+  function matchesModFilter(player, filterKey) {
+    if (filterKey === "all") return true;
+    if (filterKey === "playing") return !player.finished;
+    if (filterKey === "finished") return Boolean(player.finished);
+    if (filterKey === "flagged") {
+      var st = ANTICHEAT.classify(player.cheatCount, player.awaySeconds);
+      return st.level === "watch" || st.level === "suspect";
+    }
+    return true;
+  }
+
+  function renderModeratorTableInto(container, useFilter) {
     if (!container || !isHost) return;
     container.textContent = "";
     var active = sortPlayers(activePlayers);
-    if (!active.length) {
+    if (useFilter) updateModeratorMetrics(active);
+
+    var filtered = useFilter ? active.filter(function (p) { return matchesModFilter(p, modActiveFilter); }) : active;
+    if (!filtered.length) {
       var empty = document.createElement("p");
-      empty.className = "step-note";
-      empty.textContent = "Menunggu peserta masuk ruang...";
+      empty.className = "step-note mod-empty-note";
+      empty.textContent = active.length ? "Tidak ada peserta pada filter ini." : "Menunggu peserta masuk ruang...";
       container.appendChild(empty);
       return;
     }
-    active.forEach(function (player) {
+
+    var totalStages = Math.max(3, Number(activeRoomData && activeRoomData.stageCount) || 3);
+    var isPlayingRoom = Boolean(activeRoomData && activeRoomData.status === "playing");
+
+    filtered.forEach(function (player) {
       var status = ANTICHEAT.classify(player.cheatCount, player.awaySeconds);
       var character = getCharById(player.characterId);
+      var stageNum = Math.max(1, Math.min(totalStages, Number(player.stage) || 1));
+      var pct = player.finished ? 100 : Math.max(8, Math.round((stageNum / totalStages) * 100));
+
       var card = document.createElement("article");
-      card.className = "moderator-player-card";
-      var head = document.createElement("div");
-      head.className = "moderator-player-head";
+      card.className = "moderator-player-card mod-card-" + status.level;
+
+      // Baris utama: Avatar + Info + Skor
+      var topRow = document.createElement("div");
+      topRow.className = "moderator-player-head";
+
+      var identity = document.createElement("div");
+      identity.className = "mod-player-identity";
+
+      var avWrap = document.createElement("span");
+      avWrap.className = "mod-player-avatar";
+      if (character && character.avatar) {
+        var img = document.createElement("img");
+        img.src = character.avatar;
+        img.alt = character.name || "";
+        img.onerror = function () { avWrap.textContent = String(player.name || "P").charAt(0).toUpperCase(); };
+        avWrap.appendChild(img);
+      } else {
+        avWrap.style.backgroundColor = (character && character.primary) || "var(--surface-2)";
+        avWrap.textContent = String(player.name || "P").charAt(0).toUpperCase();
+      }
+
+      var nameCol = document.createElement("div");
+      nameCol.className = "mod-player-title-col";
       var name = document.createElement("strong");
       name.className = "moderator-player-name";
       name.textContent = player.name || "Pemain";
-      head.appendChild(name);
-      var meta = document.createElement("div");
-      meta.className = "moderator-player-meta";
-      var playerState = player.finished ? "Selesai" : (activeRoomData && activeRoomData.status === "playing" ? "Bermain" : (activeRoomData && activeRoomData.status === "preparing" ? "Persiapan" : "Menunggu"));
-      var metaParts = [character.name];
-      if (player.teamName) metaParts.push(player.teamName);
-      if (activeRoomData && player.uid === activeRoomData.hostUid) metaParts.push("Host");
-      metaParts.push("Stage " + (player.stage || 1), (Number(player.score) || 0) + " poin", playerState);
-      metaParts.forEach(function (part) {
-        var item = document.createElement("span");
-        item.className = "moderator-meta-item";
-        item.textContent = part;
-        meta.appendChild(item);
-      });
-      var badgeRow = document.createElement("div");
-      badgeRow.className = "moderator-player-status-row";
+      var subMeta = document.createElement("span");
+      subMeta.className = "mod-player-char";
+      var playerState = player.finished ? "Selesai" : (isPlayingRoom ? "Bermain" : (activeRoomData && activeRoomData.status === "preparing" ? "Persiapan" : "Menunggu"));
+      var subParts = [character ? character.name : "Karakter"];
+      if (player.teamName) subParts.push(player.teamName);
+      if (activeRoomData && player.uid === activeRoomData.hostUid) subParts.push("Host");
+      subParts.push(playerState);
+      subMeta.textContent = subParts.join(" \u00b7 ");
+      nameCol.appendChild(name);
+      nameCol.appendChild(subMeta);
+
+      identity.appendChild(avWrap);
+      identity.appendChild(nameCol);
+
+      var scoreChip = document.createElement("strong");
+      scoreChip.className = "mod-score-pill tabular-nums";
+      scoreChip.textContent = (Number(player.score) || 0) + " poin";
+
+      topRow.appendChild(identity);
+      topRow.appendChild(scoreChip);
+
+      // Baris progres stage
+      var progRow = document.createElement("div");
+      progRow.className = "mod-progress-row";
+      var progLabel = document.createElement("span");
+      progLabel.className = "mod-progress-label tabular-nums";
+      progLabel.textContent = player.finished ? ("Selesai (" + totalStages + "/" + totalStages + ")") : ("Stage " + stageNum + "/" + totalStages);
+      var progTrack = document.createElement("div");
+      progTrack.className = "mod-progress-track";
+      var progFill = document.createElement("div");
+      progFill.className = "mod-progress-fill" + (player.finished ? " is-done" : "");
+      progFill.style.width = pct + "%";
+      progTrack.appendChild(progFill);
+      progRow.appendChild(progLabel);
+      progRow.appendChild(progTrack);
+
+      // Baris status & aksi cepat moderasi
+      var footRow = document.createElement("div");
+      footRow.className = "moderator-player-status-row";
+
       var badge = document.createElement("span");
-      badge.className = "badge moderator-player-status " + (status.level === "suspect" ? "badge-blocked" : (status.level === "watch" ? "badge-anomaly" : "badge-ok"));
-      badge.textContent = status.label + " \u00b7 " + (Number(player.cheatCount) || 0) + " pelanggaran \u00b7 " + (Number(player.awaySeconds) || 0) + " dtk";
-      badgeRow.appendChild(badge);
-      var canKick = isHost && currentUser && player.uid && player.uid !== currentUser.uid &&
+      badge.className = "badge moderator-player-status tabular-nums " + (status.level === "suspect" ? "badge-blocked" : (status.level === "watch" ? "badge-anomaly" : "badge-ok"));
+      badge.textContent = status.label + " \u00b7 " + (Number(player.cheatCount) || 0) + "x \u00b7 " + (Number(player.awaySeconds) || 0) + " dtk";
+      footRow.appendChild(badge);
+
+      var canModerate = isHost && currentUser && player.uid && player.uid !== currentUser.uid &&
         !(activeRoomData && (player.uid === activeRoomData.hostUid || activeRoomData.status === "finished"));
-      if (canKick) {
+      if (canModerate) {
         var actions = document.createElement("div");
         actions.className = "moderator-player-actions";
+
+        if (isPlayingRoom && !player.finished && typeof FB.sendQuizEvent === "function") {
+          var warnBtn = document.createElement("button");
+          warnBtn.type = "button";
+          warnBtn.className = "btn btn-outline btn-sm mod-warn-btn";
+          warnBtn.setAttribute("data-warn-uid", player.uid);
+          warnBtn.setAttribute("data-warn-name", player.name || "Pemain");
+          warnBtn.textContent = "Peringatkan";
+          actions.appendChild(warnBtn);
+        }
+
         var kickBtn = document.createElement("button");
         kickBtn.type = "button";
         kickBtn.className = "btn btn-danger-outline btn-sm moderator-kick-btn";
@@ -392,11 +690,12 @@ window.LenteraMabar = (function () {
         kickBtn.textContent = "Keluarkan";
         if (kickBusy[player.uid]) kickBtn.disabled = true;
         actions.appendChild(kickBtn);
-        head.appendChild(actions);
+        footRow.appendChild(actions);
       }
-      card.appendChild(head);
-      card.appendChild(meta);
-      card.appendChild(badgeRow);
+
+      card.appendChild(topRow);
+      card.appendChild(progRow);
+      card.appendChild(footRow);
       container.appendChild(card);
     });
   }
@@ -418,8 +717,8 @@ window.LenteraMabar = (function () {
     var roomMax = Number((activeRoomData && activeRoomData.maxPlayers) || 2);
     var curActive = activePlayers.filter(function (p) { return !p.kicked; });
 
-    elRoomCodeBadge.textContent = activeRoomCode;
-    elPlayerCountBadge.textContent = curActive.length + " / " + roomMax + " pemain";
+    if (elRoomCodeBadge) elRoomCodeBadge.textContent = activeRoomCode;
+    if (elPlayerCountBadge) elPlayerCountBadge.textContent = curActive.length + " / " + roomMax + " pemain";
     elHostStartBtn.classList.toggle("hidden", !isHost);
     if (elLeaveRoomBtn) elLeaveRoomBtn.classList.toggle("hidden", isHost);
     if (elHostControls) elHostControls.classList.toggle("hidden", !isHost);
@@ -451,8 +750,8 @@ window.LenteraMabar = (function () {
       : gMeta.name + " \u2022 " + sName + " \u2022 " + stCount + " Stage \u2022 Menunggu Host";
 
     renderLeaderboardInto(elLobbyPlayersList, curActive, roomMax);
-    renderModeratorTableInto(elModTableBody);
-    renderModeratorTableInto(elModLiveTbody);
+    renderModeratorTableInto(elModTableBody, false);
+    renderModeratorTableInto(elModLiveTbody, true);
 
     if (elLiveLeaderboardPanel) {
       elLiveLeaderboardPanel.classList.remove("hidden");
@@ -504,7 +803,14 @@ window.LenteraMabar = (function () {
     activeRoomData = room;
     isHost = Boolean(currentUser && room.hostUid === currentUser.uid);
     if (elPreparing) elPreparing.classList.toggle("hidden", room.status !== "preparing");
+    syncModPauseButton();
     renderLobbyUI();
+
+    if (room.status === "playing" && hasLaunchedGame && !isHost) {
+      if (typeof callbacks.onRoomPauseChanged === "function") {
+        callbacks.onRoomPauseChanged(Boolean(room.paused));
+      }
+    }
 
     if (room.status === "playing" && !hasLaunchedGame) {
       var expected = Number(room.stageCount || 0) * Number(room.questionsPerStage || 0);
@@ -525,18 +831,23 @@ window.LenteraMabar = (function () {
         return;
       }
       if (typeof callbacks.onStartSharedGame === "function") {
+        var roomSeed = room.seed || room.code;
+        var savedProg = currentUser ? readLocalProgress(activeRoomCode, currentUser.uid, roomSeed) : null;
         callbacks.onStartSharedGame({
           gameType: room.gameType || "lentera-quiz",
           subject: "indonesia",
           difficulty: room.difficulty || "sedang",
           stageCount: Number(room.stageCount) || 3,
           questionsPerStage: Number(room.questionsPerStage) || 10,
-          seed: room.seed || room.code,
+          seed: roomSeed,
           aiItems: prepared,
+          useLocalFallback: false,
+          resumeState: savedProg,
           character: getCurrentCharacter(),
           playerName: getPlayerUsername(),
           roomCode: activeRoomCode,
           isMabar: true,
+          paused: Boolean(room.paused),
           teamId: myDoc.teamId || "solo",
           teamName: myDoc.teamName || "Individu"
         });
@@ -583,6 +894,7 @@ window.LenteraMabar = (function () {
         });
       }
     }
+    evaluateAndEnforceRoomHealth();
   }
 
   async function createMabarRoom(setupOverride) {
@@ -626,8 +938,10 @@ window.LenteraMabar = (function () {
         await FB.createRoom(candidate, roomData, hostPlayer);
         activeRoomCode = candidate;
         isHost = true;
+        saveActiveRoomPersist(candidate);
         activeRoomData = Object.assign({}, roomData, { code: candidate, hostUid: currentUser.uid });
         stopPresence = FB.startRoomPresence(candidate, currentUser.uid);
+        startRoomMonitors();
         unsubRoom = FB.subscribeRoom(candidate, handleRoomUpdate, handlePlayersUpdate, function (error) {
           if (callbacks.onNotify) callbacks.onNotify("Sinkronisasi ruang gagal: " + error.message, "error");
         });
@@ -673,6 +987,9 @@ window.LenteraMabar = (function () {
       });
       activeRoomCode = code;
       isHost = cloudRoom.hostUid === currentUser.uid;
+      saveActiveRoomPersist(code);
+      stopPresence = FB.startRoomPresence(code, currentUser.uid);
+      startRoomMonitors();
       unsubRoom = FB.subscribeRoom(code, handleRoomUpdate, handlePlayersUpdate);
       if (!isHost) stopHostWatch = FB.watchHostPresence(code, cloudRoom.hostUid, function () { handleHostDisconnected(code); });
       if (callbacks.onNotify) callbacks.onNotify("Berhasil bergabung ke ruang " + code + ".", "success");
@@ -794,6 +1111,9 @@ window.LenteraMabar = (function () {
   function resetRoomState() {
     roomSession += 1;
     cleanupSubscription();
+    stopRoomMonitors();
+    hadRoomParticipants = false;
+    autoClosingRoom = false;
     if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
     cleanupScheduled = false;
     cleanupAttempts = 0;
@@ -810,6 +1130,17 @@ window.LenteraMabar = (function () {
     activePlayers = [];
     isHost = false;
     hasLaunchedGame = false;
+    modActiveFilter = "all";
+    warnCooldownMap = {};
+    clearActiveRoomPersist();
+    var modTabsEl = document.getElementById("mod-filter-tabs");
+    if (modTabsEl) {
+      Array.prototype.forEach.call(modTabsEl.querySelectorAll("[data-mod-filter]"), function (t) {
+        var isAll = t.getAttribute("data-mod-filter") === "all";
+        t.classList.toggle("active", isAll);
+        t.setAttribute("aria-selected", isAll ? "true" : "false");
+      });
+    }
     renderLobbyUI();
   }
 
@@ -943,6 +1274,7 @@ window.LenteraMabar = (function () {
   }
 
   function cleanupSubscription() {
+    stopRoomMonitors();
     if (stopPresence) { stopPresence(); stopPresence = null; }
     if (stopHostWatch) { stopHostWatch(); stopHostWatch = null; }
     if (unsubRoom) { unsubRoom(); unsubRoom = null; }
@@ -959,9 +1291,9 @@ window.LenteraMabar = (function () {
       if (podium) {
         podium.textContent = "";
         var podiumOrder = [
-          { player: sorted[1], rank: 2, medal: "🥈" },
-          { player: sorted[0], rank: 1, medal: "🥇" },
-          { player: sorted[2], rank: 3, medal: "🥉" }
+          { player: sorted[1], rank: 2, medal: "#2" },
+          { player: sorted[0], rank: 1, medal: "#1" },
+          { player: sorted[2], rank: 3, medal: "#3" }
         ];
         podiumOrder.forEach(function (entry) {
           var player = entry.player;
@@ -1046,6 +1378,27 @@ window.LenteraMabar = (function () {
     // Event delegation: kartu moderator dirender ulang setiap snapshot, jadi klik ditangkap di wadahnya.
     function onModeratorListClick(e) {
       var target = e.target;
+      var warnBtn = target && target.closest ? target.closest("[data-warn-uid]") : null;
+      if (warnBtn && !warnBtn.disabled) {
+        e.preventDefault();
+        var wUid = warnBtn.getAttribute("data-warn-uid");
+        var wName = warnBtn.getAttribute("data-warn-name") || "Pemain";
+        var now = Date.now();
+        if (warnCooldownMap[wUid] && now - warnCooldownMap[wUid] < 8000) {
+          if (callbacks.onNotify) callbacks.onNotify("Peringatan baru saja dikirim ke " + wName + ".", "info");
+          return;
+        }
+        warnCooldownMap[wUid] = now;
+        if (activeRoomCode && typeof FB.sendQuizEvent === "function") {
+          FB.sendQuizEvent(activeRoomCode, wUid, {
+            type: "mod-warn",
+            fromUid: currentUser ? currentUser.uid : "",
+            message: "Peringatan Moderator: tetap fokus di layar kuis."
+          });
+          if (callbacks.onNotify) callbacks.onNotify("Peringatan dikirim ke " + wName + ".", "info");
+        }
+        return;
+      }
       var btn = target && target.closest ? target.closest("[data-kick-uid]") : null;
       if (!btn || btn.disabled) return;
       e.preventDefault();
@@ -1053,6 +1406,43 @@ window.LenteraMabar = (function () {
     }
     if (elModTableBody) elModTableBody.addEventListener("click", onModeratorListClick);
     if (elModLiveTbody) elModLiveTbody.addEventListener("click", onModeratorListClick);
+
+    var modPauseBtn = document.getElementById("btn-mod-toggle-pause");
+    if (modPauseBtn) {
+      modPauseBtn.addEventListener("click", async function () {
+        if (!isHost || !activeRoomCode || !activeRoomData || activeRoomData.status !== "playing") return;
+        var nextPaused = !Boolean(activeRoomData.paused);
+        modPauseBtn.disabled = true;
+        try {
+          await FB.updateRoomState(activeRoomCode, { paused: nextPaused });
+          if (activeRoomData) activeRoomData.paused = nextPaused;
+          syncModPauseButton();
+          if (typeof callbacks.onRoomPauseChanged === "function" && activeRoomData.hostMode !== "moderator") {
+            callbacks.onRoomPauseChanged(nextPaused);
+          }
+          if (callbacks.onNotify) callbacks.onNotify(nextPaused ? "Permainan semua peserta dijeda." : "Permainan semua peserta dilanjutkan.", "info");
+        } catch (err) {
+          notifyError(err, "Gagal mengubah status jeda ruang.");
+        } finally {
+          modPauseBtn.disabled = false;
+        }
+      });
+    }
+
+    var modTabs = document.getElementById("mod-filter-tabs");
+    if (modTabs) {
+      modTabs.addEventListener("click", function (e) {
+        var tab = e.target && e.target.closest ? e.target.closest("[data-mod-filter]") : null;
+        if (!tab) return;
+        modActiveFilter = tab.getAttribute("data-mod-filter") || "all";
+        Array.prototype.forEach.call(modTabs.querySelectorAll("[data-mod-filter]"), function (t) {
+          var on = t === tab;
+          t.classList.toggle("active", on);
+          t.setAttribute("aria-selected", on ? "true" : "false");
+        });
+        renderModeratorTableInto(elModLiveTbody, true);
+      });
+    }
 
     if (elCancelRoomBtn) elCancelRoomBtn.addEventListener("click", function () { disbandMabarRoom({ cancelMode: true }); });
     if (elDisbandRoomBtn) elDisbandRoomBtn.addEventListener("click", function () { disbandMabarRoom(); });
@@ -1099,6 +1489,61 @@ window.LenteraMabar = (function () {
         });
       });
     }
+
+    var closingHandled = false;
+    function onTabClosingLeave() {
+      if (closingHandled) return;
+      closingHandled = true;
+      stopRoomMonitors();
+      if (!activeRoomCode || !currentUser) return;
+      if (typeof FB.sendBeaconLeave === "function") {
+        FB.sendBeaconLeave(activeRoomCode, currentUser.uid, isHost);
+      }
+      if (countOtherParticipants() === 0 && typeof FB.closeAndCleanupRoom === "function") {
+        FB.closeAndCleanupRoom(activeRoomCode, "tab-closed");
+      }
+    }
+    window.addEventListener("pageshow", function () { closingHandled = false; });
+    window.addEventListener("pagehide", onTabClosingLeave);
+    window.addEventListener("beforeunload", onTabClosingLeave);
+  }
+
+  async function tryResumeActiveRoom(user) {
+    var targetUser = user || currentUser;
+    if (!targetUser || !targetUser.uid || activeRoomCode || !FB.isReady() || typeof FB.resumeRoomSession !== "function") {
+      return false;
+    }
+    var saved = loadActiveRoomPersist(targetUser.uid);
+    if (!saved || !saved.roomCode) return false;
+    currentUser = targetUser;
+    var resumed = await FB.resumeRoomSession(saved.roomCode, targetUser.uid);
+    if (!resumed || !resumed.room) {
+      clearActiveRoomPersist();
+      return false;
+    }
+    cleanupSubscription();
+    activeRoomCode = saved.roomCode;
+    isHost = Boolean(resumed.isHost);
+    hasLaunchedGame = false;
+    activeRoomData = Object.assign({}, resumed.room, { code: saved.roomCode });
+    stopPresence = FB.startRoomPresence(saved.roomCode, targetUser.uid);
+    startRoomMonitors();
+    unsubRoom = FB.subscribeRoom(saved.roomCode, handleRoomUpdate, handlePlayersUpdate, function (err) {
+      if (callbacks.onNotify) callbacks.onNotify("Sinkronisasi ruang gagal: " + err.message, "error");
+    });
+    if (!isHost) {
+      stopHostWatch = FB.watchHostPresence(saved.roomCode, resumed.room.hostUid, function () {
+        handleHostDisconnected(saved.roomCode);
+      });
+    }
+    renderLobbyUI();
+    handleRoomUpdate(activeRoomData);
+    return true;
+  }
+
+  function sweepStaleRooms(force) {
+    if (!FB || typeof FB.sweepStaleRooms !== "function") return Promise.resolve({ swept: 0 });
+    return FB.sweepStaleRooms({ force: Boolean(force) });
   }
 
   return {
@@ -1110,6 +1555,12 @@ window.LenteraMabar = (function () {
     getPlayerUsername: getPlayerUsername,
     updatePlayerName: updatePlayerName,
     pushPlayerUpdate: pushPlayerUpdate,
+    saveLocalProgress: saveLocalProgress,
+    tryResumeActiveRoom: tryResumeActiveRoom,
+    sweepStaleRooms: sweepStaleRooms,
+    isPlayerHeartbeatActive: isPlayerHeartbeatActive,
+    countActivePlayersNow: countActivePlayersNow,
+    evaluateAndEnforceRoomHealth: evaluateAndEnforceRoomHealth,
     getActivePlayers: function () { return activePlayers.slice(); },
     showResultLeaderboard: showResultLeaderboard,
     resetLaunchFlag: function () { hasLaunchedGame = false; },

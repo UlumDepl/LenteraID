@@ -1,4 +1,59 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: admins/{adminEmail}
+//   - Authenticated admin allowlist keyed by lowercased email.
+//
+// Collection: users/{userId}
+//   - uid: string (immutable, == userId)
+//   - email: string (immutable for non-admin)
+//   - name, displayName, photoURL, selectedCharacter: string
+//   - unlockedCharacters: list<string>
+//   - profileCompleted, isBlocked, isOnline: bool
+//   - blockReason: string (immutable for non-admin)
+//   - requests: int (0..40), quotaHourBucket: int
+//   - bestQuizScore: int (0..100000), coins: int (0..50000)
+//   - lastActiveAt: int, currentActivity: string, createdAt, updatedAt: timestamp
+//
+// Subcollection: users/{userId}/chat_history/{sessionId}
+//   - uid: string (required, immutable, == userId)
+//   - id: string (required, immutable, 1..128 chars)
+//   - title: string (required, <= 120 chars)
+//   - subject: string (optional, <= 40 chars)
+//   - messages: list (required, <= 100 items)
+//   - updatedAt: int (required, >= 0)
+//   - createdAt: int | timestamp (optional, immutable if set)
+//
+// Collection: mabar_rooms/{roomCode}
+//   - code: string (immutable, == roomCode)
+//   - hostUid: string (creator uid; immutable for non-host)
+//   - hostName: string (optional, <= 60 chars)
+//   - status: string ("waiting" | "preparing" | "playing" | "finished" | "closed")
+//   - paused: bool (optional, host/admin global pause state)
+//   - closedReason: string (optional, <= 120 chars)
+//   - topicRequest: string (optional, <= 120 chars)
+//   - maxPlayers: int (1..50), stageCount: int (3..10), playerCount: int (0..maxPlayers)
+//   - expiresAt: timestamp, updatedAt: int | timestamp, lastProgressAt: int
+//   - gameType, difficulty, subject, fallbackSubject, hostMode, teams, missionData, seed, startedAt, finishedAt
+//
+// Subcollection: mabar_rooms/{roomCode}/players/{playerId}
+//   - uid: string (immutable, == playerId)
+//   - name, characterId: string (<= 40 chars)
+//   - score: int (0..100000), stage: int (1..20), missionsDone: int (0..200)
+//   - finished, kicked: bool, cheatCount, awaySeconds, penaltyPoints: int
+//   - updatedAt, finishedAt: int | timestamp, lastSeenAt: int (heartbeat ms)
+//
+// Collection: bug_reports/{reportId}
+//   - uid: string (== auth.uid), description: string (10..1500), status: string
+//
+// Collection: admin_logs/{logId}
+//   - message: string, time: string, createdAt: timestamp (admin-only)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -54,6 +109,25 @@ service cloud.firestore {
         );
     }
 
+    function isValidChatSession(userId) {
+      let data = request.resource.data;
+      return data.keys().hasAll(["uid", "id", "title", "messages", "updatedAt"])
+        && data.keys().hasOnly(["uid", "id", "title", "subject", "messages", "updatedAt", "createdAt"])
+        && data.uid is string
+        && data.uid == userId
+        && data.id is string
+        && data.id.size() >= 1
+        && data.id.size() <= 128
+        && data.title is string
+        && data.title.size() <= 120
+        && (!("subject" in data) || (data.subject is string && data.subject.size() <= 40))
+        && data.messages is list
+        && data.messages.size() <= 100
+        && data.updatedAt is int
+        && data.updatedAt >= 0
+        && (!("createdAt" in data) || ((data.createdAt is int && data.createdAt >= 0) || data.createdAt is timestamp));
+    }
+
     match /admins/{adminEmail} {
       allow get: if isSignedIn()
         && request.auth.token.email is string
@@ -98,9 +172,92 @@ service cloud.firestore {
       );
 
       allow delete: if isAdmin();
+
+      // Riwayat obrolan AI persisten per pengguna
+      match /chat_history/{sessionId} {
+        allow read: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn()
+          && request.auth.uid == userId
+          && isNotBlocked()
+          && isValidChatSession(userId);
+
+        allow update: if isSignedIn()
+          && request.auth.uid == userId
+          && isNotBlocked()
+          && isValidChatSession(userId)
+          && (!("uid" in resource.data) || request.resource.data.uid == resource.data.uid)
+          && (!("id" in resource.data) || request.resource.data.id == resource.data.id)
+          && (!("createdAt" in resource.data) || ("createdAt" in request.resource.data && request.resource.data.createdAt == resource.data.createdAt));
+
+        allow delete: if isSignedIn() && request.auth.uid == userId;
+      }
     }
 
     match /mabar_rooms/{roomCode} {
+      function isRoomStaleOrExpired(roomData) {
+        return roomData is map && (
+          ("status" in roomData && roomData.status in ["finished", "closed"])
+          || ("expiresAt" in roomData && roomData.expiresAt is timestamp && roomData.expiresAt < request.time)
+          || (
+            "lastProgressAt" in roomData
+            && roomData.lastProgressAt is int
+            && (request.time.toMillis() - roomData.lastProgressAt) >= 3600000
+          )
+          || (
+            "status" in roomData
+            && roomData.status == "waiting"
+            && "updatedAt" in roomData
+            && roomData.updatedAt is int
+            && (request.time.toMillis() - roomData.updatedAt) >= 1800000
+          )
+          || (
+            "playerCount" in roomData
+            && roomData.playerCount is int
+            && roomData.playerCount == 0
+            && "updatedAt" in roomData
+            && roomData.updatedAt is int
+            && (request.time.toMillis() - roomData.updatedAt) >= 60000
+          )
+        );
+      }
+
+      function isValidRoomUpdateBase() {
+        return "code" in resource.data
+          && request.resource.data.code == resource.data.code
+          && request.resource.data.hostUid is string
+          && request.resource.data.hostUid.size() >= 1
+          && request.resource.data.hostUid.size() <= 128
+          && request.resource.data.maxPlayers is int
+          && request.resource.data.maxPlayers >= 1
+          && request.resource.data.maxPlayers <= 50
+          && request.resource.data.stageCount is int
+          && request.resource.data.stageCount >= 3
+          && request.resource.data.stageCount <= 10
+          && request.resource.data.playerCount is int
+          && request.resource.data.playerCount >= 0
+          && request.resource.data.playerCount <= request.resource.data.maxPlayers
+          && request.resource.data.status in ["waiting", "preparing", "playing", "finished", "closed"]
+          && (!("topicRequest" in request.resource.data)
+              || (request.resource.data.topicRequest is string && request.resource.data.topicRequest.size() <= 120))
+          && (!("closedReason" in request.resource.data)
+              || (request.resource.data.closedReason is string && request.resource.data.closedReason.size() <= 120))
+          && (!("hostName" in request.resource.data)
+              || (request.resource.data.hostName is string && request.resource.data.hostName.size() <= 60))
+          && (!("lastProgressAt" in request.resource.data)
+              || (request.resource.data.lastProgressAt is int && request.resource.data.lastProgressAt >= 0))
+          && (!("updatedAt" in request.resource.data)
+              || (request.resource.data.updatedAt is int && request.resource.data.updatedAt >= 0)
+              || request.resource.data.updatedAt is timestamp)
+          && (!("finishedAt" in request.resource.data)
+              || (request.resource.data.finishedAt is int && request.resource.data.finishedAt >= 0)
+              || request.resource.data.finishedAt is timestamp)
+          && (!("expiresAt" in request.resource.data)
+              || request.resource.data.expiresAt is timestamp)
+          && (!("paused" in request.resource.data)
+              || request.resource.data.paused is bool);
+      }
+
       allow read: if isSignedIn() && isNotBlocked();
 
       allow create: if isSignedIn()
@@ -117,56 +274,113 @@ service cloud.firestore {
         && request.resource.data.playerCount >= 0
         && request.resource.data.playerCount <= 1
         && request.resource.data.status == "waiting"
-        && request.resource.data.expiresAt is timestamp;
+        && request.resource.data.expiresAt is timestamp
+        && (!("lastProgressAt" in request.resource.data)
+            || (request.resource.data.lastProgressAt is int && request.resource.data.lastProgressAt >= 0))
+        && (!("updatedAt" in request.resource.data)
+            || (request.resource.data.updatedAt is int && request.resource.data.updatedAt >= 0)
+            || request.resource.data.updatedAt is timestamp)
+        && (!("closedReason" in request.resource.data)
+            || (request.resource.data.closedReason is string && request.resource.data.closedReason.size() <= 120))
+        && (!("topicRequest" in request.resource.data)
+            || (request.resource.data.topicRequest is string && request.resource.data.topicRequest.size() <= 120))
+        && (!("paused" in request.resource.data)
+            || request.resource.data.paused is bool);
 
       allow update: if isAdmin() || (
         isSignedIn()
         && isNotBlocked()
-        && request.resource.data.code == resource.data.code
-        && request.resource.data.maxPlayers is int
-        && request.resource.data.maxPlayers >= 1
-        && request.resource.data.maxPlayers <= 50
-        && request.resource.data.stageCount is int
-        && request.resource.data.stageCount >= 3
-        && request.resource.data.stageCount <= 10
-        && request.resource.data.playerCount is int
-        && request.resource.data.playerCount >= 0
-        && request.resource.data.playerCount <= request.resource.data.maxPlayers
-        && request.resource.data.status in ["waiting", "preparing", "playing", "finished"]
-        && (!("topicRequest" in request.resource.data)
-            || (request.resource.data.topicRequest is string && request.resource.data.topicRequest.size() <= 120))
+        && isValidRoomUpdateBase()
         && (
+          // Host memperbarui konfigurasi, status, progres, atau menutup ruang.
           (
-            resource.data.hostUid == request.auth.uid
+            "hostUid" in resource.data
+            && resource.data.hostUid == request.auth.uid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               "status", "gameType", "difficulty", "subject", "fallbackSubject", "stageCount", "questionsPerStage",
               "hostMode", "teams", "missionData", "seed", "maxPlayers", "playerCount",
               "hostUid", "hostName", "startedAt", "finishedAt", "updatedAt", "expiresAt",
-              "topicRequest"
+              "topicRequest", "lastProgressAt", "closedReason", "paused"
             ])
           )
           ||
+          // Pemain non-host memperbarui kehadiran ruang / playerCount / heartbeat progres
+          // tanpa mengubah hostUid, code, maxPlayers, atau missionData.
           (
             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              "playerCount", "updatedAt", "expiresAt"
+              "playerCount", "updatedAt", "expiresAt", "lastProgressAt"
             ])
+            && "hostUid" in resource.data
+            && request.resource.data.hostUid == resource.data.hostUid
+            && request.resource.data.code == resource.data.code
+            && "maxPlayers" in resource.data
             && request.resource.data.maxPlayers == resource.data.maxPlayers
+            && (!("missionData" in resource.data) || request.resource.data.missionData == resource.data.missionData)
+            && "playerCount" in resource.data
+            && resource.data.playerCount is int
             && (
-              request.resource.data.playerCount == resource.data.playerCount + 1
+              request.resource.data.playerCount == resource.data.playerCount
+              || request.resource.data.playerCount == resource.data.playerCount + 1
               || request.resource.data.playerCount == resource.data.playerCount - 1
             )
+            && (
+              !request.resource.data.diff(resource.data).affectedKeys().hasAny(["expiresAt"])
+              || (request.resource.data.expiresAt is timestamp && request.resource.data.expiresAt > request.time)
+            )
+            && (
+              !request.resource.data.diff(resource.data).affectedKeys().hasAny(["lastProgressAt"])
+              || (
+                request.resource.data.lastProgressAt is int
+                && request.resource.data.lastProgressAt > 0
+                && (request.time.toMillis() - request.resource.data.lastProgressAt) < 1800000
+              )
+            )
+            && (
+              !request.resource.data.diff(resource.data).affectedKeys().hasAny(["updatedAt"])
+              || (
+                request.resource.data.updatedAt is int
+                && request.resource.data.updatedAt > 0
+                && (request.time.toMillis() - request.resource.data.updatedAt) < 900000
+              )
+            )
+          )
+          ||
+          // Pengguna terautentikasi menutup otomatis (auto-close) ruang yang sudah usang/kosong/kedaluwarsa/selesai.
+          (
+            isRoomStaleOrExpired(resource.data)
+            && request.resource.data.status == "closed"
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              "status", "closedReason", "updatedAt", "finishedAt", "expiresAt"
+            ])
+            && "hostUid" in resource.data
+            && request.resource.data.hostUid == resource.data.hostUid
+            && request.resource.data.code == resource.data.code
+            && "maxPlayers" in resource.data
+            && request.resource.data.maxPlayers == resource.data.maxPlayers
+            && "playerCount" in resource.data
+            && request.resource.data.playerCount == resource.data.playerCount
           )
         )
       );
 
-      allow delete: if isAdmin() || (
-        isSignedIn()
-        && resource.data.hostUid == request.auth.uid
-      );
+      allow delete: if isAdmin()
+        || (isSignedIn() && "hostUid" in resource.data && resource.data.hostUid == request.auth.uid)
+        || (isSignedIn() && isNotBlocked() && isRoomStaleOrExpired(resource.data));
 
       match /players/{playerId} {
+        function roomExists(code) {
+          return exists(/databases/$(database)/documents/mabar_rooms/$(code));
+        }
+
         function roomDoc(code) {
           return get(/databases/$(database)/documents/mabar_rooms/$(code)).data;
+        }
+
+        function isStalePlayer(playerData) {
+          return playerData is map
+            && "lastSeenAt" in playerData
+            && playerData.lastSeenAt is int
+            && (request.time.toMillis() - playerData.lastSeenAt) >= 45000;
         }
 
         // Field yang boleh diubah pemain untuk dirinya sendiri.
@@ -174,7 +388,8 @@ service cloud.firestore {
         function selfEditableKeys() {
           return [
             "name", "characterId", "score", "stage", "missionsDone",
-            "finished", "cheatCount", "awaySeconds", "updatedAt", "finishedAt"
+            "finished", "cheatCount", "awaySeconds", "updatedAt", "finishedAt",
+            "lastSeenAt"
           ];
         }
 
@@ -191,28 +406,71 @@ service cloud.firestore {
             && request.resource.data.score == 0
             && request.resource.data.kicked == false
             && request.resource.data.penaltyPoints == 0
+            && (!("name" in request.resource.data)
+                || (request.resource.data.name is string && request.resource.data.name.size() <= 40))
+            && (!("characterId" in request.resource.data)
+                || (request.resource.data.characterId is string && request.resource.data.characterId.size() <= 40))
+            && (!("lastSeenAt" in request.resource.data)
+                || (request.resource.data.lastSeenAt is int && request.resource.data.lastSeenAt >= 0))
+            && (!("updatedAt" in request.resource.data)
+                || (request.resource.data.updatedAt is int && request.resource.data.updatedAt >= 0)
+                || request.resource.data.updatedAt is timestamp)
           );
 
         allow update: if isAdmin()
           || (
             isSignedIn()
             && isNotBlocked()
+            && roomExists(roomCode)
             && roomDoc(roomCode).hostUid == request.auth.uid
+            && request.resource.data.uid == playerId
+            && (!("kicked" in request.resource.data) || request.resource.data.kicked is bool)
           )
           || (
             isSignedIn()
             && isNotBlocked()
             && request.auth.uid == playerId
+            && (!("kicked" in resource.data) || resource.data.kicked != true)
             && request.resource.data.uid == playerId
             && isValidScore(request.resource.data.score)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(selfEditableKeys())
+            && (!("name" in request.resource.data)
+                || (request.resource.data.name is string && request.resource.data.name.size() <= 40))
+            && (!("characterId" in request.resource.data)
+                || (request.resource.data.characterId is string && request.resource.data.characterId.size() <= 40))
+            && (!("stage" in request.resource.data)
+                || (request.resource.data.stage is int && request.resource.data.stage >= 1 && request.resource.data.stage <= 20))
+            && (!("missionsDone" in request.resource.data)
+                || (request.resource.data.missionsDone is int && request.resource.data.missionsDone >= 0 && request.resource.data.missionsDone <= 200))
+            && (!("finished" in request.resource.data) || request.resource.data.finished is bool)
+            && (!("cheatCount" in request.resource.data)
+                || (request.resource.data.cheatCount is int && request.resource.data.cheatCount >= 0 && request.resource.data.cheatCount <= 1000))
+            && (!("awaySeconds" in request.resource.data)
+                || (request.resource.data.awaySeconds is int && request.resource.data.awaySeconds >= 0 && request.resource.data.awaySeconds <= 86400))
+            && (!("updatedAt" in request.resource.data)
+                || (request.resource.data.updatedAt is int && request.resource.data.updatedAt >= 0)
+                || request.resource.data.updatedAt is timestamp)
+            && (!("finishedAt" in request.resource.data)
+                || (request.resource.data.finishedAt is number && request.resource.data.finishedAt >= 0)
+                || request.resource.data.finishedAt is timestamp)
+            && (!("lastSeenAt" in request.resource.data)
+                || (request.resource.data.lastSeenAt is int && request.resource.data.lastSeenAt >= 0))
           );
 
         // Pemain yang sudah di-kick tidak bisa menghapus dokumennya sendiri
-        // (agar tidak bisa masuk lagi dengan data bersih).
+        // (agar tidak bisa masuk lagi dengan data bersih), kecuali saat room sudah ditutup/usang/kedaluwarsa.
         allow delete: if isAdmin()
-          || (isSignedIn() && request.auth.uid == playerId && resource.data.kicked != true)
-          || (isSignedIn() && roomDoc(roomCode).hostUid == request.auth.uid);
+          || (isSignedIn() && request.auth.uid == playerId && (!("kicked" in resource.data) || resource.data.kicked != true))
+          || (isSignedIn() && roomExists(roomCode) && roomDoc(roomCode).hostUid == request.auth.uid)
+          || (
+            isSignedIn()
+            && isNotBlocked()
+            && (
+              !roomExists(roomCode)
+              || isRoomStaleOrExpired(roomDoc(roomCode))
+              || (isStalePlayer(resource.data) && (!("kicked" in resource.data) || resource.data.kicked != true))
+            )
+          );
       }
     }
 
@@ -232,7 +490,7 @@ service cloud.firestore {
     }
 
     match /admin_logs/{logId} {
-      allow read, write: if isAdmin();
+      allow read, create, update, delete: if isAdmin();
     }
   }
 }

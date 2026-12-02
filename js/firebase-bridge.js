@@ -12,6 +12,38 @@ window.FirebaseBridge = (function () {
   var rtdb = null;
   var initError = null;
   var lastScorePushMap = {};
+  var lastRoomProgressPushMap = {};
+  var lastSweepAt = 0;
+  var cachedIdToken = "";
+
+  var PLAYER_STALE_MS = 45000;
+  var WAITING_STALE_MS = 1800000;
+  var ROOM_STALL_MS = 3600000;
+  var EMPTY_ROOM_GRACE_MS = 60000;
+
+  function toMillis(val) {
+    return (window.LenteraUtils && window.LenteraUtils.toMillis) ? window.LenteraUtils.toMillis(val) : (Number(val) || 0);
+  }
+
+  function isRoomStale(room, nowMs) {
+    if (!room || typeof room !== "object") return false;
+    var now = nowMs || Date.now();
+    var status = String(room.status || "waiting");
+    if (status === "finished" || status === "closed") return true;
+    var exp = toMillis(room.expiresAt);
+    if (exp > 0 && exp < now) return true;
+    var created = toMillis(room.createdAt);
+    var updated = toMillis(room.updatedAt);
+    var started = toMillis(room.startedAt);
+    var prog = toMillis(room.lastProgressAt);
+    var latestActivity = Math.max(prog, started, updated, created);
+    if (latestActivity === 0) return true;
+    if (Number(room.playerCount || 0) <= 0 && (now - latestActivity) >= EMPTY_ROOM_GRACE_MS) return true;
+    if (status === "waiting" && (now - latestActivity) >= WAITING_STALE_MS) return true;
+    var progressBase = prog || started || updated || created;
+    if ((now - progressBase) >= ROOM_STALL_MS) return true;
+    return false;
+  }
 
   function init() {
     if (initialized) return true;
@@ -118,12 +150,23 @@ window.FirebaseBridge = (function () {
 
   function onAuthChanged(callback) {
     if (!init()) return function () {};
-    return auth.onAuthStateChanged(callback);
+    return auth.onAuthStateChanged(function (fbUser) {
+      if (fbUser && typeof fbUser.getIdToken === "function") {
+        fbUser.getIdToken().then(function (tok) { cachedIdToken = tok || ""; }).catch(function () {});
+      } else {
+        cachedIdToken = "";
+      }
+      callback(fbUser);
+    });
   }
 
   async function getIdToken(forceRefresh) {
-    if (!init() || !auth.currentUser) return "";
-    try { return await auth.currentUser.getIdToken(Boolean(forceRefresh)); }
+    if (!init() || !auth.currentUser || typeof auth.currentUser.getIdToken !== "function") return "";
+    try {
+      var tok = await auth.currentUser.getIdToken(Boolean(forceRefresh));
+      cachedIdToken = tok || "";
+      return cachedIdToken;
+    }
     catch (e) { return ""; }
   }
 
@@ -319,13 +362,19 @@ window.FirebaseBridge = (function () {
     var limitMax = getMaxPlayersLimit();
     var maxPlayers = Math.max(2, Math.min(limitMax, Math.floor(Number(roomData.maxPlayers) || 2)));
     var stageCount = Math.max(3, Math.min(10, Math.floor(Number(roomData.stageCount) || 3)));
+    var now = Date.now();
     var roomCreate = {
       code: roomCode,
       hostUid: hostPlayer.uid,
+      hostName: String(hostPlayer.name || "Host").trim().slice(0, 24),
       maxPlayers: maxPlayers,
       stageCount: stageCount,
       playerCount: roomData.hostMode === "moderator" ? 0 : 1,
       status: "waiting",
+      paused: false,
+      createdAt: now,
+      updatedAt: now,
+      lastProgressAt: now,
       expiresAt: buildRoomExpiresAt(),
       gameType: "lentera-quiz",
       difficulty: ["mudah", "sedang", "sulit"].indexOf(roomData.difficulty) !== -1 ? roomData.difficulty : "sedang",
@@ -360,7 +409,8 @@ window.FirebaseBridge = (function () {
           finished: false,
           cheatCount: 0,
           awaySeconds: 0,
-          updatedAt: Date.now(),
+          lastSeenAt: now,
+          updatedAt: now,
           kicked: false,
           penaltyPoints: 0
         });
@@ -385,7 +435,11 @@ window.FirebaseBridge = (function () {
       if (room.status !== "waiting") throw new Error("Permainan sudah dipersiapkan atau dimulai.");
       var playerSnap = await tx.get(playerRef);
       if (playerSnap.exists && playerSnap.data().kicked) throw new Error("Anda telah dikeluarkan dari ruang ini.");
-      var activeCount = initialPlayersSnap.docs.filter(function (doc) { return doc.id !== playerObj.uid; }).length + (playerSnap.exists ? 1 : 0);
+      var now = Date.now();
+      var activeCount = initialPlayersSnap.docs.filter(function (doc) {
+        var d = doc.data ? doc.data() : {};
+        return doc.id !== playerObj.uid && !d.kicked;
+      }).length + (playerSnap.exists ? 1 : 0);
       if (!playerSnap.exists && activeCount >= Number(room.maxPlayers || 2)) {
         throw new Error("Ruang sudah penuh: " + activeCount + " / " + room.maxPlayers + " pemain.");
       }
@@ -393,7 +447,8 @@ window.FirebaseBridge = (function () {
         tx.update(playerRef, {
           name: String(playerObj.name || "Pemain").trim().slice(0, 20),
           characterId: String(playerObj.characterId || "pocong"),
-          updatedAt: Date.now()
+          lastSeenAt: now,
+          updatedAt: now
         });
       } else {
         tx.set(playerRef, {
@@ -408,12 +463,20 @@ window.FirebaseBridge = (function () {
           finished: false,
           cheatCount: 0,
           awaySeconds: 0,
-          updatedAt: Date.now(),
+          lastSeenAt: now,
+          updatedAt: now,
           kicked: false,
           penaltyPoints: 0
         });
       }
-      return Object.assign({}, room, { playerCount: activeCount + (playerSnap.exists ? 0 : 1) });
+      var nextPlayerCount = activeCount + (playerSnap.exists ? 0 : 1);
+      tx.update(roomRef, {
+        playerCount: Math.min(Number(room.maxPlayers || 2), nextPlayerCount),
+        updatedAt: now,
+        lastProgressAt: now,
+        expiresAt: buildRoomExpiresAt()
+      });
+      return Object.assign({}, room, { playerCount: nextPlayerCount });
     });
   }
 
@@ -438,10 +501,10 @@ window.FirebaseBridge = (function () {
 
   async function updateRoomState(roomCode, patch) {
     if (!init() || !roomCode || !patch || typeof patch !== "object") throw new Error("Pembaruan ruang tidak valid.");
-    var allowed = ["status", "gameType", "difficulty", "subject", "stageCount", "questionsPerStage", "hostMode", "missionData", "seed", "maxPlayers", "startedAt", "finishedAt", "teamMode", "teamCount", "teamSize", "topicRequest"];
+    var allowed = ["status", "paused", "gameType", "difficulty", "subject", "stageCount", "questionsPerStage", "hostMode", "missionData", "seed", "maxPlayers", "playerCount", "startedAt", "finishedAt", "updatedAt", "expiresAt", "lastProgressAt", "closedReason", "teamMode", "teamCount", "teamSize", "topicRequest"];
     var keys = Object.keys(patch);
     if (keys.some(function (key) { return allowed.indexOf(key) === -1; })) throw new Error("Pembaruan memuat field room yang tidak diizinkan.");
-    if (patch.status && ["waiting", "preparing", "playing", "finished"].indexOf(patch.status) === -1) throw new Error("Status room tidak valid.");
+    if (patch.status && ["waiting", "preparing", "playing", "finished", "closed"].indexOf(patch.status) === -1) throw new Error("Status room tidak valid.");
     if (Object.prototype.hasOwnProperty.call(patch, "subject") && patch.subject !== "indonesia") throw new Error("Subject room dikunci ke Bahasa Indonesia.");
     if (Object.prototype.hasOwnProperty.call(patch, "gameType") && patch.gameType !== "lentera-quiz") throw new Error("Jenis permainan room tidak valid.");
     var roomRef = db.collection("mabar_rooms").doc(roomCode);
@@ -458,19 +521,31 @@ window.FirebaseBridge = (function () {
         throw new Error("missionData belum lengkap dan valid; status playing ditolak.");
       }
     }
-    if (patch.status === "finished" && currentRoom.status !== "playing") throw new Error("Status finished hanya boleh ditetapkan setelah permainan berlangsung.");
+    if ((patch.status === "finished" || patch.status === "closed") && currentRoom.status === "waiting" && !patch.closedReason) {
+      throw new Error("Status finished hanya boleh ditetapkan setelah permainan berlangsung.");
+    }
     if (Object.prototype.hasOwnProperty.call(patch, "missionData")) {
       if (currentRoom.status !== "preparing" || !Array.isArray(patch.missionData)) throw new Error("missionData hanya dapat disimpan sebagai array saat preparing.");
       var expectedCount = Number(currentRoom.stageCount || 0) * Number(currentRoom.questionsPerStage || 0);
       if (patch.missionData.length !== expectedCount || patch.missionData.some(function (item) { return !window.LenteraContent || !window.LenteraContent.validateItem(item); })) throw new Error("missionData harus berisi tepat " + expectedCount + " soal dengan struktur valid.");
     }
-    await roomRef.update(patch);
+    var now = Date.now();
+    var finalPatch = Object.assign({ updatedAt: now }, patch);
+    if (Object.prototype.hasOwnProperty.call(patch, "paused")) {
+      finalPatch.paused = Boolean(patch.paused);
+      finalPatch.lastProgressAt = now;
+    }
+    if (patch.status === "preparing" || patch.status === "playing") {
+      finalPatch.lastProgressAt = now;
+      finalPatch.expiresAt = buildRoomExpiresAt();
+    }
+    await roomRef.update(finalPatch);
   }
 
   async function updatePlayerDoc(roomCode, uid, patch, forceImmediate) {
     if (!init() || !roomCode || !uid || !patch) throw new Error("Pembaruan pemain tidak valid.");
     if (!auth.currentUser || auth.currentUser.uid !== uid) throw new Error("Pemain hanya boleh memperbarui dokumennya sendiri.");
-    var allowed = ["name", "characterId", "teamId", "teamName", "score", "stage", "missionsDone", "finished", "cheatCount", "awaySeconds", "updatedAt", "finishedAt"];
+    var allowed = ["name", "characterId", "teamId", "teamName", "score", "stage", "missionsDone", "finished", "cheatCount", "awaySeconds", "updatedAt", "finishedAt", "lastSeenAt"];
     var keys = Object.keys(patch);
     if (keys.some(function (key) { return allowed.indexOf(key) === -1; })) throw new Error("Pembaruan memuat field pemain yang tidak diizinkan.");
     var ref = db.collection("mabar_rooms").doc(roomCode).collection("players").doc(uid);
@@ -487,11 +562,13 @@ window.FirebaseBridge = (function () {
     var clean = {};
     if (!teamOnlyUpdate || Object.prototype.hasOwnProperty.call(patch, "updatedAt")) {
       clean.updatedAt = typeof patch.updatedAt === "number" ? patch.updatedAt : now;
+      clean.lastSeenAt = typeof patch.lastSeenAt === "number" ? patch.lastSeenAt : now;
     }
-    if (typeof patch.score !== "undefined") clean.score = Math.max(0, Math.min(100000, Math.floor(Number(patch.score) || 0)));
-    if (typeof patch.stage !== "undefined") clean.stage = Math.max(1, Math.min(10, Math.floor(Number(patch.stage) || 1)));
-    if (typeof patch.missionsDone !== "undefined") clean.missionsDone = Math.max(0, Math.min(200, Math.floor(Number(patch.missionsDone) || 0)));
-    if (typeof patch.finished !== "undefined") clean.finished = Boolean(patch.finished);
+    var hasProgressChange = false;
+    if (typeof patch.score !== "undefined") { clean.score = Math.max(0, Math.min(100000, Math.floor(Number(patch.score) || 0))); hasProgressChange = true; }
+    if (typeof patch.stage !== "undefined") { clean.stage = Math.max(1, Math.min(10, Math.floor(Number(patch.stage) || 1))); hasProgressChange = true; }
+    if (typeof patch.missionsDone !== "undefined") { clean.missionsDone = Math.max(0, Math.min(200, Math.floor(Number(patch.missionsDone) || 0))); hasProgressChange = true; }
+    if (typeof patch.finished !== "undefined") { clean.finished = Boolean(patch.finished); hasProgressChange = true; }
     if (typeof patch.name !== "undefined") clean.name = String(patch.name).trim().slice(0, 20);
     if (typeof patch.characterId !== "undefined") clean.characterId = String(patch.characterId);
     if (typeof patch.teamId !== "undefined") clean.teamId = String(patch.teamId);
@@ -499,13 +576,48 @@ window.FirebaseBridge = (function () {
     if (typeof patch.cheatCount !== "undefined") clean.cheatCount = Math.max(0, Math.floor(Number(patch.cheatCount) || 0));
     if (typeof patch.awaySeconds !== "undefined") clean.awaySeconds = Math.max(0, Math.floor(Number(patch.awaySeconds) || 0));
     if (typeof patch.finishedAt !== "undefined") clean.finishedAt = Math.max(0, Number(patch.finishedAt) || now);
+    if (typeof patch.lastSeenAt !== "undefined") clean.lastSeenAt = Math.max(0, Number(patch.lastSeenAt) || now);
     try {
       await ref.update(clean);
       lastScorePushMap[key] = Date.now();
+      if (hasProgressChange) touchRoomProgress(roomCode).catch(function () {});
       return { saved: true };
     } catch (writeError) {
       delete lastScorePushMap[key];
       throw writeError;
+    }
+  }
+
+  async function pingPlayerHeartbeat(roomCode, uid) {
+    if (!init() || !roomCode || !uid || !auth.currentUser || auth.currentUser.uid !== uid) return false;
+    var now = Date.now();
+    try {
+      await db.collection("mabar_rooms").doc(roomCode).collection("players").doc(uid).update({
+        lastSeenAt: now,
+        updatedAt: now
+      });
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function touchRoomProgress(roomCode, forceImmediate) {
+    if (!init() || !roomCode || !auth.currentUser) return false;
+    var now = Date.now();
+    if (!forceImmediate && lastRoomProgressPushMap[roomCode] && (now - lastRoomProgressPushMap[roomCode] < 10000)) {
+      return false;
+    }
+    lastRoomProgressPushMap[roomCode] = now;
+    try {
+      await db.collection("mabar_rooms").doc(roomCode).update({
+        lastProgressAt: now,
+        updatedAt: now,
+        expiresAt: buildRoomExpiresAt()
+      });
+      return true;
+    } catch (e) {
+      return false;
     }
   }
 
@@ -518,10 +630,24 @@ window.FirebaseBridge = (function () {
     if (!roomPreview.exists) return; // ruang sudah dibubarkan/dibatalkan: tidak ada yang perlu dihapus
     var isRoomHost = roomPreview.data().hostUid === uid;
     if (!isRoomHost) {
-      // Pemain biasa: cukup hapus dokumennya sendiri. Dokumen pemain yang sudah di-kick
-      // sengaja tidak boleh dihapus sendiri (lihat firestore.rules), jadi dilewati.
+      // Pemain biasa: cukup hapus dokumennya sendiri dan perbarui jumlah pemain / tutup bila kosong.
       var mySnap = await playerRef.get();
       if (mySnap.exists && mySnap.data().kicked !== true) await playerRef.delete();
+      try {
+        var remSnap = await roomRef.collection("players").get();
+        var activeLeft = remSnap.docs.filter(function (d) {
+          var p = d.data ? d.data() : {};
+          return !p.kicked && !p.finished;
+        });
+        if (activeLeft.length === 0 && roomPreview.data().hostMode !== "moderator") {
+          await closeAndCleanupRoom(roomCode, "0 pemain aktif");
+        } else {
+          await roomRef.update({
+            playerCount: Math.max(0, remSnap.docs.filter(function (d) { return !(d.data && d.data().kicked); }).length),
+            updatedAt: Date.now()
+          });
+        }
+      } catch (e) {}
       return;
     }
     var playersSnapshot = await roomRef.collection("players").get();
@@ -582,14 +708,105 @@ window.FirebaseBridge = (function () {
     var roomSnap = await roomRef.get();
     if (!roomSnap.exists) return { alreadyRemoved: true };
     var room = roomSnap.data();
-    if (!auth.currentUser || room.hostUid !== auth.currentUser.uid) throw new Error("Hanya host yang dapat membersihkan room.");
-    if (room.status !== "finished") throw new Error("Cleanup hanya diizinkan untuk room berstatus finished.");
+    var isOwner = Boolean(auth.currentUser && room.hostUid === auth.currentUser.uid);
+    if (!isOwner && !isRoomStale(room, Date.now())) throw new Error("Hanya host atau pembersihan ruang usang yang diizinkan.");
+    if (room.status !== "finished" && room.status !== "closed" && !isRoomStale(room, Date.now())) {
+      throw new Error("Cleanup hanya diizinkan untuk room selesai atau macet.");
+    }
     var playersSnap = await roomRef.collection("players").get();
     var batch = db.batch();
     playersSnap.docs.forEach(function (doc) { batch.delete(doc.ref); });
     if (playersSnap.size) await batch.commit();
     await roomRef.delete();
     return { deletedPlayers: playersSnap.size, deletedRoom: true };
+  }
+
+  async function closeAndCleanupRoom(roomCode, reason) {
+    if (!init() || !roomCode || !auth.currentUser) return { skipped: true };
+    var roomRef = db.collection("mabar_rooms").doc(roomCode);
+    var now = Date.now();
+    try {
+      var snap = await roomRef.get();
+      if (!snap.exists) return { alreadyRemoved: true };
+      try {
+        await roomRef.update({
+          status: "closed",
+          finishedAt: now,
+          updatedAt: now,
+          closedReason: String(reason || "auto-closed").slice(0, 80)
+        });
+      } catch (e) {}
+      var pSnap = await roomRef.collection("players").get();
+      var batch = db.batch();
+      pSnap.docs.forEach(function (d) { batch.delete(d.ref); });
+      batch.delete(roomRef);
+      await batch.commit();
+      return { closed: true, deletedPlayers: pSnap.size };
+    } catch (err) {
+      return { closed: false, error: err && err.message };
+    }
+  }
+
+  async function sweepStaleRooms(opts) {
+    opts = opts || {};
+    if (!init() || !auth.currentUser) return { swept: 0, skipped: true };
+    var now = Date.now();
+    if (!opts.force && (now - lastSweepAt < 45000)) return { swept: 0, throttled: true };
+    lastSweepAt = now;
+    var swept = 0;
+    try {
+      var roomsSnap = await db.collection("mabar_rooms").get();
+      if (roomsSnap.empty) return { swept: 0 };
+      for (var i = 0; i < roomsSnap.docs.length; i++) {
+        var d = roomsSnap.docs[i];
+        var rm = d.data() || {};
+        var stale = isRoomStale(rm, now);
+        if (!stale && (opts.checkPlayers !== false)) {
+          try {
+            var pSnap = await d.ref.collection("players").get();
+            var activeUnfinished = pSnap.docs.filter(function (pd) {
+              var p = pd.data ? pd.data() : {};
+              if (p.kicked || p.finished) return false;
+              var seen = toMillis(p.lastSeenAt) || toMillis(p.updatedAt);
+              return seen > 0 && (now - seen) <= PLAYER_STALE_MS;
+            });
+            var age = now - (toMillis(rm.createdAt) || toMillis(rm.updatedAt));
+            if (activeUnfinished.length === 0 && (rm.status === "playing" || rm.status === "preparing" || age >= EMPTY_ROOM_GRACE_MS)) {
+              stale = true;
+            }
+          } catch (e) {}
+        }
+        if (stale) {
+          var res = await closeAndCleanupRoom(d.id, "auto-sweep");
+          if (res && (res.closed || res.alreadyRemoved)) swept += 1;
+        }
+      }
+    } catch (e) {}
+    return { swept: swept };
+  }
+
+  function sendBeaconLeave(roomCode, uid, isRoomHost) {
+    if (!roomCode || !uid) return;
+    try {
+      if (rtdb) {
+        rtdb.ref("rooms_presence/" + roomCode + "/" + uid).remove().catch(function () {});
+      }
+      var fbCfg = (window.LENTERA_CONFIG && window.LENTERA_CONFIG.FIREBASE_CONFIG) || {};
+      if (fbCfg.databaseURL && typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+        var rtUrl = fbCfg.databaseURL.replace(/\/+$/, "") + "/rooms_presence/" + encodeURIComponent(roomCode) + "/" + encodeURIComponent(uid) + ".json?x-http-method-override=DELETE";
+        if (cachedIdToken) rtUrl += "&auth=" + encodeURIComponent(cachedIdToken);
+        navigator.sendBeacon(rtUrl, new Blob([""], { type: "text/plain" }));
+      }
+      if (fbCfg.projectId && cachedIdToken && typeof fetch === "function" && !isRoomHost) {
+        var fsUrl = "https://firestore.googleapis.com/v1/projects/" + encodeURIComponent(fbCfg.projectId) +
+          "/databases/(default)/documents/mabar_rooms/" + encodeURIComponent(roomCode) + "/players/" + encodeURIComponent(uid);
+        fetch(fsUrl, {
+          method: "DELETE",
+          keepalive: true,
+          headers: { "Authorization": "Bearer " + cachedIdToken }
+        }).catch(function () {});
+      }
+    } catch (e) {}
   }
 
   function subscribeRoom(roomCode, onRoom, onPlayers, onError) {
@@ -753,6 +970,104 @@ window.FirebaseBridge = (function () {
     });
   }
 
+  // === Riwayat Obrolan Persisten per UID (users/{uid}/chat_history) ===
+  function normalizeChatSessionDoc(uid, session) {
+    if (!session || typeof session !== "object" || !session.id) return null;
+    var msgs = Array.isArray(session.messages) ? session.messages.slice(-80).map(function (m) {
+      return {
+        role: m && m.role === "user" ? "user" : "bot",
+        text: String((m && m.text) || "").slice(0, 8000),
+        time: String((m && m.time) || "").slice(0, 20)
+      };
+    }) : [];
+    return {
+      uid: uid,
+      id: String(session.id).slice(0, 80),
+      title: String(session.title || "Obrolan Baru").slice(0, 120),
+      subject: "indonesia",
+      messages: msgs,
+      updatedAt: Math.floor(Number(session.updatedAt) || Date.now())
+    };
+  }
+
+  async function loadChatHistory(uid) {
+    if (!init() || !uid || !auth.currentUser || auth.currentUser.uid !== uid) return [];
+    try {
+      var snap = await db.collection("users").doc(uid).collection("chat_history")
+        .orderBy("updatedAt", "desc")
+        .limit(30)
+        .get();
+      return snap.docs.map(function (d) {
+        var data = d.data() || {};
+        return normalizeChatSessionDoc(uid, Object.assign({}, data, { id: data.id || d.id }));
+      }).filter(Boolean);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  async function saveChatSession(uid, session) {
+    if (!init() || !uid || !auth.currentUser || auth.currentUser.uid !== uid) return false;
+    var docData = normalizeChatSessionDoc(uid, session);
+    if (!docData) return false;
+    try {
+      await db.collection("users").doc(uid).collection("chat_history").doc(docData.id).set(docData);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function deleteChatSession(uid, sessionId) {
+    if (!init() || !uid || !sessionId || !auth.currentUser || auth.currentUser.uid !== uid) return false;
+    try {
+      await db.collection("users").doc(uid).collection("chat_history").doc(String(sessionId).slice(0, 80)).delete();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function resumeRoomSession(roomCode, uid) {
+    if (!init() || !roomCode || !uid || !auth.currentUser || auth.currentUser.uid !== uid) return null;
+    try {
+      var roomRef = db.collection("mabar_rooms").doc(roomCode);
+      var roomSnap = await roomRef.get();
+      if (!roomSnap.exists) return null;
+      var room = roomSnap.data();
+      if (!room || room.status === "finished") return null;
+      var playerSnap = await roomRef.collection("players").doc(uid).get();
+      var isRoomHost = room.hostUid === uid;
+      if (!isRoomHost) {
+        if (!playerSnap.exists || playerSnap.data().kicked === true) return null;
+      }
+      return {
+        room: room,
+        isHost: isRoomHost,
+        playerDoc: playerSnap.exists ? playerSnap.data() : null
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function clearAdminLogs() {
+    if (!init()) throw new Error("Firebase belum siap.");
+    if (!auth.currentUser) throw new Error("Sesi admin tidak aktif.");
+    var snap = await db.collection("admin_logs").get();
+    if (snap.empty) return { deleted: 0 };
+    var docs = snap.docs;
+    var total = 0;
+    for (var i = 0; i < docs.length; i += 400) {
+      var batch = db.batch();
+      var chunk = docs.slice(i, i + 400);
+      chunk.forEach(function (d) { batch.delete(d.ref); });
+      await batch.commit();
+      total += chunk.length;
+    }
+    return { deleted: total };
+  }
+
   async function addAdminLog(message) {
     if (!init()) return;
     try {
@@ -787,6 +1102,15 @@ window.FirebaseBridge = (function () {
     kickPlayer: kickPlayer,
     disbandRoom: disbandRoom,
     cleanupFinishedRoom: cleanupFinishedRoom,
+    closeAndCleanupRoom: closeAndCleanupRoom,
+    sweepStaleRooms: sweepStaleRooms,
+    pingPlayerHeartbeat: pingPlayerHeartbeat,
+    touchRoomProgress: touchRoomProgress,
+    sendBeaconLeave: sendBeaconLeave,
+    isRoomStale: isRoomStale,
+    PLAYER_STALE_MS: PLAYER_STALE_MS,
+    ROOM_STALL_MS: ROOM_STALL_MS,
+    WAITING_STALE_MS: WAITING_STALE_MS,
     subscribeRoom: subscribeRoom,
     startRoomPresence: startRoomPresence,
     watchHostPresence: watchHostPresence,
@@ -797,6 +1121,11 @@ window.FirebaseBridge = (function () {
     subscribeAdminLogs: subscribeAdminLogs,
     setUserBlock: setUserBlock,
     resetQuota: resetQuota,
-    addAdminLog: addAdminLog
+    addAdminLog: addAdminLog,
+    clearAdminLogs: clearAdminLogs,
+    loadChatHistory: loadChatHistory,
+    saveChatSession: saveChatSession,
+    deleteChatSession: deleteChatSession,
+    resumeRoomSession: resumeRoomSession
   };
 })();

@@ -182,23 +182,26 @@ window.LenteraContent = (function () {
     }
 
     // 1. Masukkan soal dari generator AI (jika tersedia & valid)
-    if (Array.isArray(opts.aiItems)) opts.aiItems.forEach(addUniqueQuestion);
+    var hasAiItems = Array.isArray(opts.aiItems) && opts.aiItems.length > 0;
+    if (hasAiItems) opts.aiItems.forEach(addUniqueQuestion);
 
-    // 2. Masukkan soal unik dari bank lokal Bahasa Indonesia
-    var localItems = getBankItems(subjectId);
-    if (difficulty === "mudah") {
-      localItems.sort(function (a, b) {
-        var r = { mudah: 0, sedang: 1, sulit: 2 };
-        return (r[a.difficulty] || 1) - (r[b.difficulty] || 1);
-      });
-    } else if (difficulty === "sulit") {
-      localItems.sort(function (a, b) {
-        var r = { sulit: 0, sedang: 1, mudah: 2 };
-        return (r[a.difficulty] || 1) - (r[b.difficulty] || 1);
-      });
+    // 2. Bank lokal hanya dipakai bila pengguna eksplisit memilih soal cadangan (useLocalFallback)
+    //    atau tidak ada soal AI yang dikirim. Soal AI tidak pernah dicampur diam-diam dengan bank statis.
+    if (opts.useLocalFallback === true || !hasAiItems) {
+      var localItems = getBankItems(subjectId);
+      if (difficulty === "mudah") {
+        localItems.sort(function (a, b) {
+          var r = { mudah: 0, sedang: 1, sulit: 2 };
+          return (r[a.difficulty] || 1) - (r[b.difficulty] || 1);
+        });
+      } else if (difficulty === "sulit") {
+        localItems.sort(function (a, b) {
+          var r = { sulit: 0, sedang: 1, mudah: 2 };
+          return (r[a.difficulty] || 1) - (r[b.difficulty] || 1);
+        });
+      }
+      shuffle(localItems, rng).forEach(addUniqueQuestion);
     }
-
-    shuffle(localItems, rng).forEach(addUniqueQuestion);
 
     if (onlyMcq) {
       pool = pool.filter(function (q) {
@@ -207,7 +210,9 @@ window.LenteraContent = (function () {
     }
 
     if (pool.length < totalNeeded) {
-      throw new Error("Bank soal Bahasa Indonesia hanya menyediakan " + pool.length + " soal unik, sedangkan dibutuhkan " + totalNeeded + ".");
+      throw new Error(hasAiItems && opts.useLocalFallback !== true
+        ? ("Soal AI valid berjumlah " + pool.length + ", sedangkan dibutuhkan " + totalNeeded + ".")
+        : ("Bank soal Bahasa Indonesia hanya menyediakan " + pool.length + " soal unik, sedangkan dibutuhkan " + totalNeeded + "."));
     }
 
     // Acak final dengan seed unik pemain + acak urutan opsi A/B/C/D tanpa pengulangan.

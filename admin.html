@@ -5,15 +5,43 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://cdnjs.cloudflare.com https://apis.google.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; img-src 'self' data: https:; font-src 'self' https://cdnjs.cloudflare.com data:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.cloudfunctions.net https://*.workers.dev; frame-src https://*.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'self';" />
   <title>Panel Admin — Lentera ID</title>
-  <link rel="stylesheet" href="css/style.css?v=5.3.2" />
-  <link rel="stylesheet" href="css/admin.css?v=5.3.2" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230d9488' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+  <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
+  <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin />
+  <link rel="dns-prefetch" href="https://www.googleapis.com" />
+  <link rel="stylesheet" href="css/style.css?v=5.5.0" />
+  <link rel="stylesheet" href="css/admin.css?v=5.5.0" />
 </head>
 <body class="admin-body">
-  <div id="admin-login-screen" class="login-screen">
+  <div id="admin-auth-checking" class="login-screen">
+    <div class="login-card admin-check-card">
+      <div class="brand-mark login-brand">
+        <span class="brand-icon admin-icon">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          </svg>
+        </span>
+        <span>Lentera ID</span>
+      </div>
+      <h1>Memeriksa Sesi Admin...</h1>
+      <p class="subtitle">Memverifikasi akun yang aktif pada sesi Lentera ID.</p>
+    </div>
+  </div>
+
+  <div id="admin-login-screen" class="login-screen hidden">
     <div class="login-card">
-      <h1>Panel Admin Lentera ID</h1>
+      <div class="brand-mark login-brand">
+        <span class="brand-icon admin-icon">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          </svg>
+        </span>
+        <span>Panel Admin Lentera ID</span>
+      </div>
+      <h1>Akses Terbatas Admin</h1>
       <p class="subtitle">
-        Masuk dengan akun Google yang terdaftar pada daftar admin resmi Lentera ID untuk memantau pengguna dan ruang Arena Game.
+        Masuk dengan akun Google yang terdaftar pada daftar admin resmi Lentera ID untuk membuka dasbor pemantauan.
       </p>
 
       <button type="button" id="btn-admin-google" class="btn btn-primary btn-full">
@@ -113,35 +141,36 @@
         </div>
       </section>
 
-      <section class="admin-panel">
-        <div class="panel-header">
-          <div>
-            <h2>Ruang Arena Game aktif</h2>
-            <p class="panel-sub">Daftar ruang Arena Game yang sedang berjalan di Firestore.</p>
+      <section class="admin-panel admin-card-section">
+        <div class="panel-header panel-header-clean">
+          <div class="panel-title-block">
+            <div class="panel-title-row">
+              <h2>Ruang Arena Game aktif</h2>
+              <span id="admin-rooms-count-badge" class="admin-count-pill tabular-nums">0</span>
+            </div>
+            <p class="panel-sub">Daftar ruang Arena Game berjalan di Firestore.</p>
+          </div>
+          <div class="panel-controls">
+            <button type="button" id="btn-sweep-stale-rooms" class="btn btn-outline btn-sm btn-danger-outline admin-panel-btn">Tutup Ruang Kosong</button>
           </div>
         </div>
-        <div class="table-wrap">
-          <table class="admin-table">
-            <thead>
-              <tr>
-                <th>Kode ruang</th>
-                <th>Host</th>
-                <th>Permainan</th>
-                <th>Pemain</th>
-                <th>Status</th>
-                <th>Pembaruan terakhir</th>
-              </tr>
-            </thead>
-            <tbody id="admin-rooms-tbody"></tbody>
-          </table>
-        </div>
+        <div id="admin-rooms-list" class="admin-rooms-list"></div>
       </section>
 
-      <section class="admin-panel">
-        <div class="panel-header">
-          <div>
-            <h2>Log aktivitas admin</h2>
-            <p class="panel-sub">Catatan pemblokiran, pembukaan blokir, dan reset kuota di Firestore.</p>
+      <section class="admin-panel admin-card-section">
+        <div class="panel-header panel-header-clean">
+          <div class="panel-title-block">
+            <div class="panel-title-row">
+              <h2>Log aktivitas admin</h2>
+              <span id="admin-logs-count-badge" class="admin-count-pill tabular-nums">0</span>
+            </div>
+            <p class="panel-sub">Catatan pemblokiran, buka blokir, dan pembersihan di Firestore.</p>
+          </div>
+          <div class="panel-controls">
+            <button type="button" id="btn-clear-admin-logs" class="btn btn-danger-outline btn-sm admin-panel-btn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+              <span>Bersihkan Log</span>
+            </button>
           </div>
         </div>
         <ul id="admin-log-list" class="log-list"></ul>
@@ -162,21 +191,32 @@
         <input type="text" id="block-reason-input" class="text-input" placeholder="Contoh: Aktivitas spam" />
       </div>
       <div class="modal-actions">
-        <button type="button" id="btn-cancel-block" class="btn btn-outline">Batal</button>
-        <button type="button" id="btn-confirm-block" class="btn btn-danger">Konfirmasi blokir</button>
+        <button type="button" id="btn-cancel-block" class="btn btn-outline btn-sm">Batal</button>
+        <button type="button" id="btn-confirm-block" class="btn btn-danger btn-sm">Konfirmasi blokir</button>
       </div>
     </div>
   </div>
 
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <div id="admin-confirm-modal" class="modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="admin-confirm-title">
+    <div class="modal-card">
+      <h3 id="admin-confirm-title">Bersihkan Log Aktivitas</h3>
+      <p id="admin-confirm-desc" class="modal-sub">Hapus seluruh riwayat log aktivitas admin di Firestore? Tindakan ini tidak dapat dibatalkan.</p>
+      <div class="modal-actions">
+        <button type="button" id="btn-cancel-clear-logs" class="btn btn-outline btn-sm">Batal</button>
+        <button type="button" id="btn-confirm-clear-logs" class="btn btn-danger btn-sm">Ya, Bersihkan</button>
+      </div>
+    </div>
+  </div>
 
-  <script charset="UTF-8" src="js/strings.js?v=5.3.2"></script>
-  <script charset="UTF-8" src="js/env.js?v=5.3.2"></script>
-  <script charset="UTF-8" src="js/config.js?v=5.3.2"></script>
-  <script charset="UTF-8" src="js/theme-and-team.js?v=5.3.2"></script>
-  <script charset="UTF-8" src="js/firebase-bridge.js?v=5.3.2"></script>
-  <script charset="UTF-8" src="js/admin.js?v=5.3.2"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+
+  <script defer charset="UTF-8" src="js/strings.js?v=5.5.0"></script>
+  <script defer charset="UTF-8" src="js/env.js?v=5.5.0"></script>
+  <script defer charset="UTF-8" src="js/config.js?v=5.5.0"></script>
+  <script defer charset="UTF-8" src="js/theme-and-team.js?v=5.5.0"></script>
+  <script defer charset="UTF-8" src="js/firebase-bridge.js?v=5.5.0"></script>
+  <script defer charset="UTF-8" src="js/admin.js?v=5.5.0"></script>
 </body>
 </html>

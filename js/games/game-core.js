@@ -41,10 +41,11 @@ window.LenteraGameCore = (function () {
         if (!AC) return null;
         ctx = new AC();
         var comp = ctx.createDynamicsCompressor();
-        comp.threshold.value = -18;
-        comp.ratio.value = 6;
+        comp.threshold.value = -14;
+        comp.knee.value = 18;
+        comp.ratio.value = 4;
         master = ctx.createGain();
-        master.gain.value = 0.9;
+        master.gain.value = 1.0;
         master.connect(comp);
         comp.connect(ctx.destination);
       } catch (e) { ctx = null; }
@@ -55,17 +56,29 @@ window.LenteraGameCore = (function () {
       unlocked = true;
       try {
         ensureCtx();
-        if (ctx && ctx.state === "suspended") ctx.resume();
+        if (ctx && ctx.state !== "running" && typeof ctx.resume === "function") {
+          ctx.resume().catch(function () {});
+        }
       } catch (e) { /* abaikan */ }
+      return Boolean(ctx);
     }
 
-    // Buka audio otomatis pada interaksi pertama apa pun (kebijakan autoplay browser)
+    function ensureReadyForPlay() {
+      if (muted) return null;
+      var c = ensureCtx();
+      if (!c) return null;
+      if (c.state !== "running" && typeof c.resume === "function") {
+        c.resume().catch(function () {});
+      }
+      unlocked = true;
+      return c;
+    }
+
+    // Jaga agar AudioContext selalu aktif ulang setiap ada interaksi pengguna (HP/Desktop)
     function armAutoUnlock() {
       var handler = function () {
+        if (ctx && ctx.state === "running" && unlocked) return;
         unlock();
-        window.removeEventListener("pointerdown", handler, true);
-        window.removeEventListener("keydown", handler, true);
-        window.removeEventListener("touchstart", handler, true);
       };
       window.addEventListener("pointerdown", handler, true);
       window.addEventListener("keydown", handler, true);
@@ -75,51 +88,51 @@ window.LenteraGameCore = (function () {
 
     // Satu nada dengan envelope halus (attack singkat, decay eksponensial), opsional meluncur ke nada lain
     function tone(freq, dur, type, vol, slideTo, delay) {
-      if (muted || !unlocked) return;
+      var c = ensureReadyForPlay();
+      if (!c || !master) return;
       try {
-        if (!ensureCtx()) return;
-        var t0 = ctx.currentTime + (delay || 0);
-        var osc = ctx.createOscillator();
-        var gain = ctx.createGain();
+        var t0 = c.currentTime + (delay || 0);
+        var osc = c.createOscillator();
+        var gain = c.createGain();
         osc.type = type || "sine";
         osc.frequency.setValueAtTime(freq, t0);
         if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
-        var v = vol || 0.05;
+        var v = vol || 0.16;
         gain.gain.setValueAtTime(0.0001, t0);
         gain.gain.linearRampToValueAtTime(v, t0 + 0.008);
         gain.gain.exponentialRampToValueAtTime(0.0005, t0 + dur);
         osc.connect(gain);
         gain.connect(master);
         osc.start(t0);
-        osc.stop(t0 + dur + 0.02);
+        osc.stop(t0 + dur + 0.025);
       } catch (e) { /* abaikan */ }
     }
 
     // Derau berfilter untuk benturan, desis, ledakan
     function noise(dur, vol, filterFreq, delay) {
-      if (muted || !unlocked) return;
+      var c = ensureReadyForPlay();
+      if (!c || !master) return;
       try {
-        if (!ensureCtx()) return;
         if (!noiseBuf) {
-          noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+          noiseBuf = c.createBuffer(1, c.sampleRate, c.sampleRate);
           var d = noiseBuf.getChannelData(0);
           for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
         }
-        var t0 = ctx.currentTime + (delay || 0);
-        var src = ctx.createBufferSource();
+        var t0 = c.currentTime + (delay || 0);
+        var src = c.createBufferSource();
         src.buffer = noiseBuf;
-        var filt = ctx.createBiquadFilter();
+        var filt = c.createBiquadFilter();
         filt.type = "lowpass";
-        filt.frequency.setValueAtTime(filterFreq || 1200, t0);
-        filt.frequency.exponentialRampToValueAtTime(Math.max(80, (filterFreq || 1200) * 0.25), t0 + dur);
-        var gain = ctx.createGain();
-        gain.gain.setValueAtTime(vol || 0.05, t0);
+        filt.frequency.setValueAtTime(filterFreq || 1400, t0);
+        filt.frequency.exponentialRampToValueAtTime(Math.max(80, (filterFreq || 1400) * 0.25), t0 + dur);
+        var gain = c.createGain();
+        gain.gain.setValueAtTime(vol || 0.16, t0);
         gain.gain.exponentialRampToValueAtTime(0.0005, t0 + dur);
         src.connect(filt);
         filt.connect(gain);
         gain.connect(master);
         src.start(t0);
-        src.stop(t0 + dur + 0.02);
+        src.stop(t0 + dur + 0.025);
       } catch (e) { /* abaikan */ }
     }
 
@@ -134,35 +147,48 @@ window.LenteraGameCore = (function () {
     return {
       unlock: unlock,
       isMuted: function () { return muted; },
+      getState: function () { return { muted: muted, unlocked: unlocked, ctxState: ctx ? ctx.state : "none" }; },
       toggleMute: function () {
         muted = !muted;
         try { localStorage.setItem(MUTE_KEY, muted ? "1" : "0"); } catch (e) { /* abaikan */ }
+        if (!muted) unlock();
         return muted;
       },
-      jump: function () { if (!gate("jump", 60)) return; tone(330, 0.13, "square", 0.025, 620); },
-      land: function () { if (!gate("land", 90)) return; noise(0.09, 0.05, 900); tone(120, 0.08, "sine", 0.05, 70); },
-      select: function () { tone(660, 0.06, "triangle", 0.04); },
-      tick: function () { if (!gate("tick", 120)) return; tone(1000, 0.04, "square", 0.02); },
-      throwRock: function () { noise(0.14, 0.05, 2400); tone(280, 0.1, "triangle", 0.05, 160); },
-      shield: function () { tone(494, 0.12, "sine", 0.06); tone(659, 0.16, "sine", 0.05, null, 0.07); },
-      hit: function () { if (!gate("hit", 120)) return; noise(0.16, 0.08, 1800); tone(200, 0.16, "sawtooth", 0.05, 80); },
-      ulti: function () {
-        noise(0.4, 0.05, 2600);
-        [330, 440, 659.25, 880].forEach(function (f, i) { tone(f, 0.16, "sawtooth", 0.04, f * 1.5, i * 0.065); });
+      jump: function () { if (!gate("jump", 60)) return; tone(330, 0.13, "triangle", 0.14, 640); },
+      land: function () { if (!gate("land", 90)) return; noise(0.09, 0.14, 900); tone(120, 0.08, "sine", 0.16, 70); },
+      select: function () { tone(680, 0.06, "triangle", 0.16, 860); },
+      tick: function () { if (!gate("tick", 120)) return; tone(1100, 0.05, "triangle", 0.14, 820); },
+      throwRock: function () { noise(0.14, 0.16, 2400); tone(320, 0.11, "triangle", 0.18, 170); },
+      shield: function () {
+        tone(523.25, 0.12, "sine", 0.18);
+        tone(659.25, 0.15, "sine", 0.18, null, 0.06);
+        tone(987.77, 0.18, "triangle", 0.12, null, 0.12);
       },
-      correct: function () {
-        tone(587.33, 0.1, "triangle", 0.06);
-        tone(783.99, 0.14, "triangle", 0.06, null, 0.08);
-        tone(1174.66, 0.18, "sine", 0.03, null, 0.14);
+      hit: function () { if (!gate("hit", 120)) return; noise(0.16, 0.22, 1800); tone(210, 0.16, "sawtooth", 0.18, 80); },
+      ulti: function () {
+        noise(0.38, 0.18, 2800);
+        [330, 440, 659.25, 880].forEach(function (f, i) { tone(f, 0.16, "sawtooth", 0.14, f * 1.45, i * 0.06); });
+      },
+      correct: function (combo) {
+        var semitones = Math.min(7, Math.max(0, (Number(combo) || 1) - 1));
+        var mult = Math.pow(2, semitones / 12);
+        tone(587.33 * mult, 0.11, "triangle", 0.20);
+        tone(783.99 * mult, 0.15, "triangle", 0.22, null, 0.075);
+        tone(1174.66 * mult, 0.20, "sine", 0.14, null, 0.13);
       },
       wrong: function () {
-        tone(230, 0.16, "sawtooth", 0.05, 150);
-        tone(175, 0.2, "sawtooth", 0.05, 110, 0.1);
+        tone(220, 0.16, "sawtooth", 0.16, 145);
+        tone(175, 0.22, "triangle", 0.18, 105, 0.09);
+      },
+      stageClear: function () {
+        [523.25, 659.25, 783.99, 1046.5].forEach(function (f, i) {
+          tone(f, 0.15, "triangle", 0.18, null, i * 0.075);
+        });
       },
       win: function () {
         [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach(function (f, i) {
-          tone(f, 0.2, "triangle", 0.06, null, i * 0.1);
-          tone(f / 2, 0.24, "sine", 0.03, null, i * 0.1);
+          tone(f, 0.22, "triangle", 0.20, null, i * 0.095);
+          tone(f / 2, 0.25, "sine", 0.12, null, i * 0.095);
         });
       }
     };
