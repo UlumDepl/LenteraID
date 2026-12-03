@@ -255,14 +255,45 @@
     }
   }
 
-  // === Riwayat Obrolan (Persisten per UID di localStorage + Firestore) ===
+  // === Riwayat Obrolan (Terisolasi ketat per sessionId di localStorage + Firestore) ===
+  var chatRenderGeneration = 0;
+  var pendingFailItems = Object.create(null);
+
   function getUserStorageKey() {
     if (!currentUser) return "guest";
-    return String(currentUser.email || currentUser.uid || "guest").trim().toLowerCase();
+    return String(currentUser.uid || currentUser.email || "guest").trim().toLowerCase();
+  }
+
+  function getLegacyEmailKey() {
+    if (!currentUser) return "";
+    return String(currentUser.email || currentUser.uid || "").trim().toLowerCase();
   }
 
   function getActiveSession() {
     return chatSessions.find(function (s) { return s.id === activeSessionId; }) || null;
+  }
+
+  function getSessionById(sessionId) {
+    return chatSessions.find(function (s) { return s.id === sessionId; }) || null;
+  }
+
+  function cloneSessionObject(s) {
+    if (!s || typeof s !== "object") return null;
+    var U = window.LenteraUtils;
+    var msgs = (U && typeof U.sanitizeChatMessages === "function")
+      ? U.sanitizeChatMessages(s.messages, 80)
+      : (Array.isArray(s.messages) ? s.messages.slice(-80).map(function (m) {
+          return { role: m.role === "user" ? "user" : "bot", text: String(m.text || ""), time: String(m.time || "") };
+        }) : []);
+    var updatedAt = Math.floor(Number(s.updatedAt) || Date.now());
+    return {
+      id: String(s.id || ""),
+      title: String(s.title || STR.nav.newChat).slice(0, 120),
+      subject: "indonesia",
+      messages: msgs,
+      updatedAt: updatedAt,
+      createdAt: Math.floor(Number(s.createdAt) || updatedAt)
+    };
   }
 
   function persistSessions() {
@@ -271,6 +302,22 @@
     } else {
       STORE.saveChatSessions(getUserStorageKey(), chatSessions);
     }
+  }
+
+  function persistSingleSession(sess) {
+    if (!sess || !sess.id) return;
+    if (typeof STORE.saveChatSessionById === "function") {
+      var owner = (currentUser && currentUser.uid) ? currentUser.uid : getUserStorageKey();
+      STORE.saveChatSessionById(owner, sess);
+    } else {
+      persistSessions();
+    }
+  }
+
+  function persistActiveSessionPointer(sessionId) {
+    if (typeof STORE.setActiveSessionId !== "function") return;
+    var owner = (currentUser && currentUser.uid) ? currentUser.uid : getUserStorageKey();
+    STORE.setActiveSessionId(owner, sessionId || "");
   }
 
   function syncSessionToCloud(sess) {
@@ -282,13 +329,13 @@
   function mergeChatSessions(localList, cloudList) {
     var byId = Object.create(null);
     function take(list) {
-      (Array.isArray(list) ? list : []).forEach(function (s) {
+      (Array.isArray(list) ? list : []).forEach(function (raw) {
+        var s = cloneSessionObject(raw);
         if (!s || !s.id) return;
         var prev = byId[s.id];
-        var sMsgs = Array.isArray(s.messages) ? s.messages : [];
-        var pMsgs = prev && Array.isArray(prev.messages) ? prev.messages : [];
-        if (!prev || sMsgs.length > pMsgs.length || (sMsgs.length === pMsgs.length && (Number(s.updatedAt) || 0) > (Number(prev.updatedAt) || 0))) {
-          byId[s.id] = Object.assign({}, s, { subject: "indonesia", messages: sMsgs });
+        if (!prev || s.messages.length > prev.messages.length ||
+            (s.messages.length === prev.messages.length && s.updatedAt > prev.updatedAt)) {
+          byId[s.id] = s;
         }
       });
     }
@@ -300,23 +347,55 @@
   }
 
   function clearScreenChatUI() {
+    chatRenderGeneration += 1;
     chatSessions = [];
     activeSessionId = null;
+    pendingFailItems = Object.create(null);
+    isSendingChat = false;
     if (historyList) historyList.textContent = "";
     if (chatMessages) chatMessages.textContent = "";
   }
 
+  function switchChatSession(sessionId, skipMobileClose) {
+    if (!sessionId) return;
+    var owner = (currentUser && currentUser.uid) ? currentUser.uid : getUserStorageKey();
+    var isolated = (typeof STORE.getChatSessionById === "function")
+      ? STORE.getChatSessionById(owner, sessionId)
+      : null;
+
+    var idx = chatSessions.findIndex(function (s) { return s.id === sessionId; });
+    if (isolated && idx !== -1) {
+      // Hanya muat ulang dari storage jika storage memiliki data lebih baru atau sesi lokal belum termodifikasi
+      var currentMem = chatSessions[idx];
+      if (!currentMem || isolated.messages.length >= (currentMem.messages || []).length) {
+        chatSessions[idx] = cloneSessionObject(isolated);
+      }
+    } else if (idx === -1 && isolated) {
+      chatSessions.unshift(cloneSessionObject(isolated));
+    }
+
+    activeSessionId = sessionId;
+    persistActiveSessionPointer(sessionId);
+    renderHistorySidebar();
+    renderActiveChat();
+    if (currentView !== "chat") switchView("chat");
+    if (!skipMobileClose) closeMobileSidebar();
+  }
+
   function createNewSession(switchNow) {
+    var now = Date.now();
     var session = {
-      id: "chat_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+      id: "chat_" + now + "_" + Math.floor(Math.random() * 10000),
       title: STR.nav.newChat,
       subject: "indonesia",
       messages: [],
-      updatedAt: Date.now()
+      updatedAt: now,
+      createdAt: now
     };
     chatSessions.unshift(session);
     activeSessionId = session.id;
-    persistSessions();
+    persistSingleSession(session);
+    persistActiveSessionPointer(session.id);
     renderHistorySidebar();
     if (switchNow !== false) {
       renderActiveChat();
@@ -326,15 +405,26 @@
   }
 
   function deleteSession(id) {
+    delete pendingFailItems[id];
     chatSessions = chatSessions.filter(function (s) { return s.id !== id; });
+    var owner = (currentUser && currentUser.uid) ? currentUser.uid : getUserStorageKey();
+    if (typeof STORE.deleteChatSessionById === "function") {
+      STORE.deleteChatSessionById(owner, id);
+    } else {
+      persistSessions();
+    }
     if (currentUser && currentUser.uid && typeof FB.deleteChatSession === "function") {
       FB.deleteChatSession(currentUser.uid, id);
     }
     if (activeSessionId === id) {
-      if (chatSessions.length > 0) activeSessionId = chatSessions[0].id;
-      else { createNewSession(true); return; }
+      if (chatSessions.length > 0) {
+        activeSessionId = chatSessions[0].id;
+        persistActiveSessionPointer(activeSessionId);
+      } else {
+        createNewSession(true);
+        return;
+      }
     }
-    persistSessions();
     renderHistorySidebar();
     renderActiveChat();
   }
@@ -352,21 +442,19 @@
     chatSessions.forEach(function (sess) {
       var item = document.createElement("div");
       item.className = "history-item" + (sess.id === activeSessionId ? " active" : "");
+      item.setAttribute("data-session-id", sess.id);
 
       var title = document.createElement("span");
       title.className = "history-title";
       title.textContent = sess.title || STR.nav.newChat;
-      title.addEventListener("click", function () {
+
+      item.addEventListener("click", function () {
         if (gameFocusLocked) {
           showToast(GAME_LOCK_MSG, "info");
           closeMobileSidebar();
           return;
         }
-        activeSessionId = sess.id;
-        renderHistorySidebar();
-        renderActiveChat();
-        if (currentView !== "chat") switchView("chat");
-        closeMobileSidebar();
+        switchChatSession(sess.id, false);
       });
 
       var delBtn = document.createElement("button");
@@ -543,10 +631,82 @@
     return String(welcome.desc || STR.chat.welcomeDesc || "");
   }
 
+  function appendErrorBubbleWithRetry(errInfo, targetSessionId) {
+    if (!errInfo || !chatMessages) return null;
+    var div = document.createElement("div");
+    div.className = "msg msg-bot msg-error";
+
+    var body = document.createElement("div");
+    body.className = "msg-body";
+    body.innerHTML = renderCleanOutput(errInfo.errorText || "Pesan belum terkirim.");
+    div.appendChild(body);
+
+    if (errInfo.canRetry !== false && errInfo.userMsg && errInfo.userMsg.text) {
+      var actions = document.createElement("div");
+      actions.className = "msg-error-actions";
+      var retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "btn-retry-chat";
+      retryBtn.textContent = "Kirim Ulang";
+      retryBtn.addEventListener("click", function () {
+        if (isSendingChat || chatInput.disabled) return;
+        var retryText = errInfo.userMsg.text;
+        delete pendingFailItems[targetSessionId];
+        renderActiveChat();
+        sendChatPrompt(retryText, targetSessionId);
+      });
+      actions.appendChild(retryBtn);
+      div.appendChild(actions);
+    }
+
+    var meta = document.createElement("div");
+    meta.className = "msg-meta";
+    meta.textContent = errInfo.time || new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+    div.appendChild(meta);
+
+    chatMessages.appendChild(div);
+    updateChatBubbleGrouping();
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+    return div;
+  }
+
+  function formatChatErrorMessage(err) {
+    var status = Number(err && err.status);
+    var code = String((err && err.code) || "");
+    var rawMsg = String((err && err.message) || "").trim();
+
+    if (code === "USER_BLOCKED") {
+      return rawMsg || STR.chat.blockedFallback;
+    }
+    if (code === "QUOTA_EXCEEDED" || status === 429 || code === "AI_RATE_LIMIT") {
+      return rawMsg || "Batas permintaan sementara tercapai. Tunggu beberapa saat lalu klik Kirim Ulang.";
+    }
+    if (status === 401 || status === 403 || code === "AUTH_EXPIRED" || code === "AUTH_REQUIRED" || code === "AUTH_REFRESH_FAILED") {
+      return "Sesi login Google perlu dimuat ulang agar dapat terhubung ke layanan AI. Muat ulang halaman atau klik Kirim Ulang.";
+    }
+    if (code === "TIMEOUT") {
+      return "Waktu tunggu respons AI habis. Periksa koneksi internetmu lalu klik Kirim Ulang.";
+    }
+    if (status === 0 || code === "NETWORK_ERROR") {
+      return "Gangguan jaringan atau koneksi ke server AI terputus. Periksa internetmu lalu klik Kirim Ulang.";
+    }
+    if (code === "PROXY_NOT_CONFIGURED" || code === "MISSING_API_KEY" || code === "AI_UPSTREAM_AUTH") {
+      return rawMsg || "Konfigurasi layanan AI di server sedang bermasalah. Silakan coba lagi nanti.";
+    }
+    if (status >= 500) {
+      return rawMsg || "Layanan AI sedang mengalami gangguan sementara. Silakan klik Kirim Ulang.";
+    }
+    return rawMsg || "Pesan gagal dikirim. Silakan klik Kirim Ulang.";
+  }
+
   function renderActiveChat() {
+    chatRenderGeneration += 1;
     chatMessages.textContent = "";
     var sess = getActiveSession();
-    if (!sess || sess.messages.length === 0) {
+    var failItem = sess ? pendingFailItems[sess.id] : null;
+    var hasMessages = Boolean(sess && Array.isArray(sess.messages) && sess.messages.length > 0);
+
+    if (!sess || (!hasMessages && !failItem)) {
       var hero = document.createElement("div");
       hero.className = "empty-chat-hero";
       hero.innerHTML =
@@ -557,55 +717,59 @@
         '<p>' + escapeHtml(getWelcomeDesc()) + '</p>';
       chatMessages.appendChild(hero);
     } else {
-      sess.messages.forEach(function (m) {
+      (sess.messages || []).forEach(function (m) {
         appendMessageBubble(m);
       });
+      if (failItem) {
+        appendMessageBubble(failItem.userMsg);
+        appendErrorBubbleWithRetry(failItem, sess.id);
+      }
     }
   }
 
-  async function handleChatSubmit(e) {
-    e.preventDefault();
+  async function sendChatPrompt(text, explicitSessionId) {
     if (isSendingChat) return;
     syncBlockAndQuotaUI();
 
     if (!currentUser || currentUser.isBlocked || (currentUser.requests || 0) >= CFG.MAX_REQUESTS_PER_HOUR) return;
 
-    var text = chatInput.value.trim();
-    if (!text) return;
+    var cleanText = String(text || "").trim();
+    if (!cleanText) return;
 
-    var sess = getActiveSession() || createNewSession(false);
+    var sess = (explicitSessionId ? getSessionById(explicitSessionId) : null) || getActiveSession() || createNewSession(false);
+    var targetSessionId = sess.id;
+    var targetOwnerUid = currentUser.uid || "";
     sess.subject = "indonesia";
-    if (sess.messages.length === 0) {
-      sess.title = text.length > 36 ? text.slice(0, 36) + "..." : text;
-      chatMessages.textContent = "";
-    }
+
+    delete pendingFailItems[targetSessionId];
 
     var timeStr = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
-    var userMsg = { role: "user", text: text, time: timeStr };
-    sess.messages.push(userMsg);
-    sess.updatedAt = Date.now();
-    persistSessions();
-    syncSessionToCloud(sess);
-    renderHistorySidebar();
+    var userMsg = { role: "user", text: cleanText, time: timeStr };
+    var historyForAi = (Array.isArray(sess.messages) ? sess.messages : []).concat([userMsg]);
 
-    chatInput.value = "";
-    chatInput.style.height = "auto";
-    appendMessageBubble(userMsg);
+    var isViewingTarget = activeSessionId === targetSessionId;
+    if (isViewingTarget) {
+      var emptyHero = chatMessages.querySelector(".empty-chat-hero");
+      if (emptyHero) emptyHero.remove();
+      appendMessageBubble(userMsg);
+    }
 
     pushPresence(true, "Belajar Bahasa Indonesia");
     isSendingChat = true;
     btnSend.disabled = true;
-    var typingEl = appendTypingIndicator();
+    var typingEl = isViewingTarget ? appendTypingIndicator() : null;
 
     var streamBubble = null;
     var streamBody = null;
     try {
       var token = await FB.getIdToken();
-      var result = await ENGINE.sendChat(sess.messages, token, "indonesia", function (partialText) {
+      var result = await ENGINE.sendChat(historyForAi, token, "indonesia", function (partialText) {
+        if (!currentUser || (targetOwnerUid && currentUser.uid !== targetOwnerUid)) return;
+        if (activeSessionId !== targetSessionId) return;
         var partialMain = parseChatSuggestions(partialText).text;
         if (!partialMain) return;
         if (!streamBubble) {
-          typingEl.remove();
+          if (typingEl && typingEl.parentNode) typingEl.remove();
           streamBubble = document.createElement("div");
           streamBubble.className = "msg msg-bot";
           streamBody = document.createElement("div");
@@ -616,39 +780,81 @@
         }
         streamBody.innerHTML = renderCleanOutput(partialMain);
         chatMessages.scrollTop = chatMessages.scrollHeight;
-      });
+      }, undefined, targetSessionId);
 
       if (typingEl && typingEl.parentNode) typingEl.remove();
       if (streamBubble && streamBubble.parentNode) streamBubble.remove();
 
+      if (!currentUser || (targetOwnerUid && currentUser.uid !== targetOwnerUid)) return;
+
       consumeChatQuota(result && result.quota);
+
+      var targetSess = getSessionById(targetSessionId);
+      if (!targetSess) return;
+
+      if (targetSess.messages.length === 0) {
+        targetSess.title = cleanText.length > 36 ? cleanText.slice(0, 36) + "..." : cleanText;
+      }
 
       var botMsg = {
         role: "bot",
         text: result.text,
         time: new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
       };
-      sess.messages.push(botMsg);
-      sess.updatedAt = Date.now();
-      persistSessions();
-      syncSessionToCloud(sess);
+      targetSess.messages.push(userMsg);
+      targetSess.messages.push(botMsg);
+      targetSess.updatedAt = Date.now();
+      persistSingleSession(targetSess);
+      syncSessionToCloud(targetSess);
+      renderHistorySidebar();
 
-      appendMessageBubble(botMsg);
+      if (activeSessionId === targetSessionId) {
+        appendMessageBubble(botMsg);
+      }
     } catch (err) {
       if (typingEl && typingEl.parentNode) typingEl.remove();
       if (streamBubble && streamBubble.parentNode) streamBubble.remove();
+
+      console.error("[LenteraChat] Gagal mengirim pesan:", {
+        status: err && err.status,
+        code: err && err.code,
+        upstreamStatus: err && err.upstreamStatus,
+        message: err && err.message,
+        detail: err && err.detail,
+        sessionId: targetSessionId
+      });
+
       if (err && err.quota) consumeChatQuota(err.quota);
-      var errMsg = {
-        role: "bot",
-        text: (err && err.message) || "Maaf, aku lagi sulit terhubung ke peladen. Coba kirim ulang sebentar lagi ya.",
+
+      var friendlyError = formatChatErrorMessage(err);
+      var failInfo = {
+        userMsg: userMsg,
+        errorText: friendlyError,
+        canRetry: !(err && err.code === "USER_BLOCKED"),
         time: new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
       };
-      appendMessageBubble(errMsg);
-      showToast((err && err.message) || "Pesan belum terkirim. Coba lagi ya.", "error");
+      pendingFailItems[targetSessionId] = failInfo;
+
+      if (currentUser && (!targetOwnerUid || currentUser.uid === targetOwnerUid) && activeSessionId === targetSessionId) {
+        appendErrorBubbleWithRetry(failInfo, targetSessionId);
+      }
+      showToast(friendlyError, "error");
     } finally {
       isSendingChat = false;
       syncBlockAndQuotaUI();
     }
+  }
+
+  async function handleChatSubmit(e) {
+    e.preventDefault();
+    if (isSendingChat) return;
+    syncBlockAndQuotaUI();
+    if (!currentUser || currentUser.isBlocked || (currentUser.requests || 0) >= CFG.MAX_REQUESTS_PER_HOUR) return;
+    var text = chatInput.value.trim();
+    if (!text) return;
+    chatInput.value = "";
+    chatInput.style.height = "auto";
+    await sendChatPrompt(text);
   }
 
   // === Navigasi Halaman & Mode Fokus Permainan ===
@@ -661,7 +867,7 @@
     document.body.classList.toggle("is-game-focus-locked", next);
 
     var lockTargets = Array.prototype.slice.call(
-      document.querySelectorAll('.nav-item[data-view]:not([data-view="quiz"]), [data-admin-link], [data-open-copyright], #btn-new-chat, #btn-logout, #history-list')
+      document.querySelectorAll('.nav-item[data-view]:not([data-view="quiz"]), [data-admin-link], [data-open-copyright], #btn-new-chat, #btn-logout, #chat-history-list')
     );
     lockTargets.forEach(function (el) {
       el.classList.toggle("nav-locked", next);
@@ -1105,15 +1311,21 @@
     loginScreen.classList.add("hidden");
     appShell.classList.remove("hidden");
 
+    var ownerKey = currentUser.uid || getUserStorageKey();
     var loaded = (currentUser.uid && typeof STORE.getChatHistoryByUid === "function")
-      ? STORE.getChatHistoryByUid(currentUser.uid, getUserStorageKey())
+      ? STORE.getChatHistoryByUid(currentUser.uid, getLegacyEmailKey())
       : STORE.getChatSessions(getUserStorageKey());
     chatSessions = Array.isArray(loaded)
-      ? loaded.map(function (s) { return Object.assign({}, s, { subject: "indonesia" }); })
+      ? loaded.map(cloneSessionObject).filter(Boolean)
       : [];
-    if (chatSessions.length === 0) createNewSession(false);
-    else if (!activeSessionId || !chatSessions.some(function (s) { return s.id === activeSessionId; })) {
-      activeSessionId = chatSessions[0].id;
+    var savedActiveId = (typeof STORE.getActiveSessionId === "function") ? STORE.getActiveSessionId(ownerKey) : "";
+    if (chatSessions.length === 0) {
+      createNewSession(false);
+    } else if (!activeSessionId || !chatSessions.some(function (s) { return s.id === activeSessionId; })) {
+      activeSessionId = (savedActiveId && chatSessions.some(function (s) { return s.id === savedActiveId; }))
+        ? savedActiveId
+        : chatSessions[0].id;
+      persistActiveSessionPointer(activeSessionId);
     }
 
     renderHistorySidebar();
@@ -1134,14 +1346,24 @@
         var expectedUid = currentUser.uid;
         FB.loadChatHistory(expectedUid).then(function (cloudList) {
           if (!currentUser || currentUser.uid !== expectedUid || !Array.isArray(cloudList) || !cloudList.length) return;
+          var localEmptyActive = activeSessionId
+            ? chatSessions.find(function (s) { return s.id === activeSessionId && (!s.messages || s.messages.length === 0); })
+            : null;
           var nonEmptyLocal = chatSessions.filter(function (s) { return Array.isArray(s.messages) && s.messages.length > 0; });
           var merged = mergeChatSessions(nonEmptyLocal, cloudList);
+          if (localEmptyActive && !merged.some(function (s) { return s.id === localEmptyActive.id; })) {
+            merged.unshift(cloneSessionObject(localEmptyActive));
+          }
           if (!merged.length) return;
           chatSessions = merged;
+          var storedActive = (typeof STORE.getActiveSessionId === "function") ? STORE.getActiveSessionId(expectedUid) : "";
           if (!activeSessionId || !chatSessions.some(function (s) { return s.id === activeSessionId; })) {
-            activeSessionId = chatSessions[0].id;
+            activeSessionId = (storedActive && chatSessions.some(function (s) { return s.id === storedActive; }))
+              ? storedActive
+              : chatSessions[0].id;
           }
           persistSessions();
+          persistActiveSessionPointer(activeSessionId);
           renderHistorySidebar();
           if (!isSendingChat) renderActiveChat();
         });

@@ -9,7 +9,7 @@
  */
 
 const GOOGLE_JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
-const MAX_BODY_BYTES = 65536; // 64 KB
+const MAX_BODY_BYTES = 131072; // 128 KB
 const BLOCK_STATUS_CACHE_TTL_MS = 90000;
 const MODEL_WHITELIST = [
   "gemini-2.5-flash-lite",
@@ -21,22 +21,35 @@ let jwksExpiresAt = 0;
 const memoryQuotaFallback = new Map();
 const blockStatusCache = new Map();
 
+function normalizeOrigin(rawOrigin) {
+  return String(rawOrigin || "").trim().replace(/\/+$/, "");
+}
+
 function parseAllowedOrigins(env) {
   return String(env.ALLOWED_ORIGIN || "")
     .split(",")
-    .map((s) => s.trim())
+    .map((s) => normalizeOrigin(s))
     .filter(Boolean);
 }
 
-function buildCorsHeaders(request, env) {
-  const origin = request.headers.get("Origin") || "";
+function isOriginAllowed(origin, env) {
+  const clean = normalizeOrigin(origin);
+  if (!clean) return true;
+  if (clean === "https://ulumdepl.github.io") return true;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean)) return true;
   const allowed = parseAllowedOrigins(env);
+  return allowed.includes(clean);
+}
+
+function buildCorsHeaders(request, env) {
+  const origin = normalizeOrigin(request.headers.get("Origin") || "");
   const headers = {
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Max-Age": "86400",
     "Vary": "Origin"
   };
-  if (origin && allowed.includes(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     headers["Access-Control-Allow-Origin"] = origin;
   }
   return headers;
@@ -165,8 +178,16 @@ async function checkUserBlockedInFirestore(projectId, uid, idToken) {
   let status;
   if (res.status === 404) {
     status = { isBlocked: false, blockReason: "" };
+  } else if (res.status === 401 || res.status === 403) {
+    const authErr = new Error("Sesi autentikasi perlu diperbarui. Silakan coba kirim ulang.");
+    authErr.status = 401;
+    authErr.code = "AUTH_EXPIRED";
+    throw authErr;
   } else if (!res.ok) {
-    throw new Error("Gagal memeriksa status akun. Silakan coba beberapa saat lagi.");
+    const fsErr = new Error("Gagal memeriksa status akun. Silakan coba beberapa saat lagi.");
+    fsErr.status = 503;
+    fsErr.code = "ACCOUNT_CHECK_FAILED";
+    throw fsErr;
   } else {
     const doc = await res.json();
     const fields = doc.fields || {};
@@ -228,9 +249,29 @@ function buildModelCandidates(requestedModel, env) {
   return preferred;
 }
 
+function normalizeContents(rawContents) {
+  const merged = [];
+  for (const item of Array.isArray(rawContents) ? rawContents : []) {
+    if (!item || typeof item !== "object") continue;
+    const role = item.role === "model" ? "model" : "user";
+    const text = (Array.isArray(item.parts) ? item.parts : [])
+      .map((p) => String((p && p.text) || ""))
+      .join("\n")
+      .trim();
+    if (!text) continue;
+    if (merged.length === 0 && role === "model") continue;
+    if (merged.length > 0 && merged[merged.length - 1].role === role) {
+      merged[merged.length - 1].parts[0].text += "\n\n" + text;
+    } else {
+      merged.push({ role, parts: [{ text }] });
+    }
+  }
+  return merged;
+}
+
 function buildPlainCompatiblePayload(payload) {
   const sysText = payload?.systemInstruction?.parts?.map((p) => p.text || "").join("\n") || "";
-  const contents = (payload?.contents || []).map((c, idx) => {
+  const contents = normalizeContents(payload?.contents).map((c, idx) => {
     const parts = (c.parts || []).map((p) => ({ text: String(p.text || "") }));
     if (idx === 0 && sysText && parts.length > 0) {
       parts[0].text = `[Panduan Peran]\n${sysText}\n\n[Pesan Pengguna]\n${parts[0].text}`;
@@ -239,6 +280,7 @@ function buildPlainCompatiblePayload(payload) {
   });
   const genCfg = { ...(payload?.generationConfig || {}) };
   delete genCfg.responseMimeType;
+  delete genCfg.thinkingConfig;
   return { contents, generationConfig: genCfg };
 }
 
@@ -246,11 +288,17 @@ function preparePayloadForModel(payload, model) {
   const genCfg = { ...(payload?.generationConfig || {}) };
   if (/^gemini-2\.5-/i.test(model)) {
     genCfg.thinkingConfig = { thinkingBudget: 0 };
+  } else {
+    delete genCfg.thinkingConfig;
   }
-  return {
-    ...payload,
+  const out = {
+    contents: normalizeContents(payload?.contents),
     generationConfig: genCfg
   };
+  if (payload?.systemInstruction) {
+    out.systemInstruction = payload.systemInstruction;
+  }
+  return out;
 }
 
 function buildGeminiEndpoints(apiKey, model, streamMode) {
@@ -337,6 +385,8 @@ function parseSseDataLines(chunkText, state) {
 
 async function callGeminiStreamWithFallback(apiKey, candidates, payload, quota) {
   const retryableStatuses = new Set([400, 401, 403, 404, 429, 503]);
+  let lastStatus = 502;
+  let lastMessage = "";
 
   for (const model of candidates) {
     const modelPayload = preparePayloadForModel(payload, model);
@@ -346,11 +396,16 @@ async function callGeminiStreamWithFallback(apiKey, candidates, payload, quota) 
       let res;
       try {
         res = await fetchGeminiEndpoint(ep, modelPayload);
-      } catch {
+      } catch (netErr) {
+        lastStatus = 502;
+        lastMessage = netErr?.message || "Gagal menghubungi layanan AI.";
         continue;
       }
 
       if (!res.ok || !res.body) {
+        lastStatus = res.status || 502;
+        const errData = await res.json().catch(() => ({}));
+        lastMessage = errData?.error?.message || `HTTP ${res.status}`;
         if (retryableStatuses.has(res.status)) continue;
         break;
       }
@@ -378,6 +433,8 @@ async function callGeminiStreamWithFallback(apiKey, candidates, payload, quota) 
 
       if (streamFailed || firstPieces.length === 0) {
         reader.cancel().catch(() => {});
+        lastStatus = 502;
+        lastMessage = "Stream AI kosong atau terputus.";
         continue;
       }
 
@@ -424,19 +481,31 @@ async function callGeminiStreamWithFallback(apiKey, candidates, payload, quota) 
     }
   }
 
-  return { ok: false };
+  return {
+    ok: false,
+    status: lastStatus,
+    error: lastMessage,
+    skipNonStreamFallback: lastStatus === 429 || lastStatus === 401 || lastStatus === 403
+  };
 }
 
 async function callGeminiWithFallback(apiKey, candidates, payload) {
   let lastStatus = 500;
-  let lastMessage = "Layanan sedang sibuk. Silakan coba lagi sebentar.";
+  let lastMessage = "Layanan AI sedang sibuk. Silakan coba lagi sebentar.";
 
   for (const model of candidates) {
     const modelPayload = preparePayloadForModel(payload, model);
     const endpoints = buildGeminiEndpoints(apiKey, model, false);
 
     for (const ep of endpoints) {
-      const res = await fetchGeminiEndpoint(ep, modelPayload);
+      let res;
+      try {
+        res = await fetchGeminiEndpoint(ep, modelPayload);
+      } catch (netErr) {
+        lastStatus = 502;
+        lastMessage = netErr?.message || "Gagal menghubungi layanan AI.";
+        continue;
+      }
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         const text = extractGeminiPartsText(data, true);
@@ -463,33 +532,32 @@ async function callGeminiWithFallback(apiKey, candidates, payload) {
 export default {
   async fetch(request, env) {
     const corsHeaders = buildCorsHeaders(request, env);
-    const origin = request.headers.get("Origin") || "";
-    const allowedOrigins = parseAllowedOrigins(env);
+    const origin = normalizeOrigin(request.headers.get("Origin") || "");
 
     if (request.method === "OPTIONS") {
-      if (origin && !allowedOrigins.includes(origin)) {
-        return new Response("Origin tidak diizinkan.", { status: 403 });
+      if (origin && !isOriginAllowed(origin, env)) {
+        return new Response("Origin tidak diizinkan.", { status: 403, headers: { Vary: "Origin" } });
       }
       return new Response(null, { status: 204, headers: corsHeaders });
     }
 
-    if (origin && allowedOrigins.length > 0 && !allowedOrigins.includes(origin)) {
-      return jsonResponse({ error: "Asal permintaan tidak diizinkan." }, 403, corsHeaders);
+    if (origin && !isOriginAllowed(origin, env)) {
+      return jsonResponse({ error: "Asal permintaan tidak diizinkan.", code: "CORS_ORIGIN_DENIED" }, 403, corsHeaders);
     }
 
     if (request.method !== "POST") {
-      return jsonResponse({ error: "Metode HTTP tidak diizinkan." }, 405, corsHeaders);
+      return jsonResponse({ error: "Metode HTTP tidak diizinkan.", code: "METHOD_NOT_ALLOWED" }, 405, corsHeaders);
     }
 
     if (!env.GEMINI_API_KEY) {
-      return jsonResponse({ error: "Layanan belum dikonfigurasi oleh pengelola." }, 500, corsHeaders);
+      return jsonResponse({ error: "Layanan AI belum dikonfigurasi oleh pengelola.", code: "MISSING_API_KEY" }, 500, corsHeaders);
     }
 
     const projectId = env.FIREBASE_PROJECT_ID || "lentera-id";
 
     const authHeader = request.headers.get("Authorization") || "";
     if (!authHeader.startsWith("Bearer ")) {
-      return jsonResponse({ error: "Silakan masuk dengan akun Google terlebih dahulu." }, 401, corsHeaders);
+      return jsonResponse({ error: "Silakan masuk dengan akun Google terlebih dahulu.", code: "AUTH_REQUIRED" }, 401, corsHeaders);
     }
     const idToken = authHeader.slice(7).trim();
 
@@ -497,48 +565,57 @@ export default {
     try {
       user = await verifyFirebaseIdToken(idToken, projectId);
     } catch (err) {
-      return jsonResponse({ error: err.message || "Token autentikasi tidak valid." }, 401, corsHeaders);
+      return jsonResponse({ error: err.message || "Token autentikasi tidak valid.", code: "AUTH_EXPIRED" }, 401, corsHeaders);
     }
 
     try {
       const blockStatus = await checkUserBlockedInFirestore(projectId, user.uid, idToken);
       if (blockStatus.isBlocked) {
         return jsonResponse(
-          { error: blockStatus.blockReason || "Akun Anda sedang dibatasi oleh administrator." },
+          { error: blockStatus.blockReason || "Akun Anda sedang dibatasi oleh administrator.", code: "USER_BLOCKED" },
           403,
           corsHeaders
         );
       }
     } catch (err) {
-      return jsonResponse({ error: err.message || "Gagal memeriksa status akun." }, 503, corsHeaders);
+      const errStatus = err && err.status ? err.status : 503;
+      const errCode = (err && err.code) || "ACCOUNT_CHECK_FAILED";
+      return jsonResponse({ error: err.message || "Gagal memeriksa status akun.", code: errCode }, errStatus, corsHeaders);
     }
 
     const contentLength = Number(request.headers.get("Content-Length") || 0);
     if (contentLength > MAX_BODY_BYTES) {
-      return jsonResponse({ error: "Ukuran pesan terlalu besar (maksimal 64 KB)." }, 413, corsHeaders);
+      return jsonResponse({ error: "Ukuran pesan terlalu besar (maksimal 128 KB).", code: "PAYLOAD_TOO_LARGE" }, 413, corsHeaders);
     }
 
     const rawBody = await request.text();
     if (new TextEncoder().encode(rawBody).length > MAX_BODY_BYTES) {
-      return jsonResponse({ error: "Ukuran pesan terlalu besar (maksimal 64 KB)." }, 413, corsHeaders);
+      return jsonResponse({ error: "Ukuran pesan terlalu besar (maksimal 128 KB).", code: "PAYLOAD_TOO_LARGE" }, 413, corsHeaders);
     }
 
     let body;
     try {
       body = JSON.parse(rawBody);
     } catch {
-      return jsonResponse({ error: "Format permintaan tidak valid." }, 400, corsHeaders);
+      return jsonResponse({ error: "Format permintaan tidak valid.", code: "INVALID_JSON" }, 400, corsHeaders);
     }
 
     if (!body || typeof body.payload !== "object" || !Array.isArray(body.payload.contents)) {
-      return jsonResponse({ error: "Struktur permintaan tidak lengkap." }, 400, corsHeaders);
+      return jsonResponse({ error: "Struktur permintaan tidak lengkap.", code: "INVALID_PAYLOAD" }, 400, corsHeaders);
     }
+
+    const normalizedContents = normalizeContents(body.payload.contents);
+    if (normalizedContents.length === 0) {
+      return jsonResponse({ error: "Pesan tidak boleh kosong.", code: "EMPTY_CONTENTS" }, 400, corsHeaders);
+    }
+    body.payload.contents = normalizedContents;
 
     const quota = await enforceHourlyQuota(env, user.uid);
     if (!quota.allowed) {
       return jsonResponse(
         {
           error: "Batas kuota pesan per jam telah tercapai. Silakan coba lagi pada jam berikutnya.",
+          code: "QUOTA_EXCEEDED",
           quota
         },
         429,
@@ -550,6 +627,7 @@ export default {
     const isJsonRequest = body.payload?.generationConfig?.responseMimeType === "application/json";
     const wantStream = Boolean(body.stream) && !isJsonRequest;
 
+    let streamFailure = null;
     if (wantStream) {
       const streamResult = await callGeminiStreamWithFallback(env.GEMINI_API_KEY, candidates, body.payload, quota);
       if (streamResult.ok) {
@@ -563,17 +641,43 @@ export default {
           }
         });
       }
+      streamFailure = streamResult;
     }
 
-    const result = await callGeminiWithFallback(env.GEMINI_API_KEY, candidates, body.payload);
+    const result = (streamFailure && streamFailure.skipNonStreamFallback)
+      ? { ok: false, status: streamFailure.status, error: streamFailure.error }
+      : await callGeminiWithFallback(env.GEMINI_API_KEY, candidates, body.payload);
 
     if (!result.ok) {
-      const friendlyMsg =
-        result.status === 429 || result.status === 503
-          ? "Layanan sedang sangat padat. Silakan coba kirim ulang beberapa detik lagi."
-          : "Terjadi kendala pada layanan. Silakan coba lagi sebentar.";
-      const outStatus = result.status >= 400 && result.status < 600 ? result.status : 502;
-      return jsonResponse({ error: friendlyMsg, quota }, outStatus, corsHeaders);
+      const upstreamStatus = Number(result.status) || 502;
+      let outStatus = upstreamStatus >= 400 && upstreamStatus < 600 ? upstreamStatus : 502;
+      let code = "AI_UPSTREAM_ERROR";
+      let friendlyMsg = "Layanan AI sedang mengalami gangguan sementara. Silakan kirim ulang.";
+
+      if (upstreamStatus === 429 || upstreamStatus === 503) {
+        code = "AI_RATE_LIMIT";
+        friendlyMsg = "Layanan AI sedang sangat padat (batas permintaan tercapai). Coba kirim ulang beberapa detik lagi.";
+      } else if (upstreamStatus === 401 || upstreamStatus === 403) {
+        // Jangan samakan error API key upstream dengan sesi Firebase pengguna
+        outStatus = 502;
+        code = "AI_UPSTREAM_AUTH";
+        friendlyMsg = "Kredensial layanan AI di server sedang bermasalah atau ditolak penyedia.";
+      } else if (upstreamStatus === 400) {
+        code = "AI_BAD_REQUEST";
+        friendlyMsg = "Format permintaan obrolan ditolak oleh layanan AI. Silakan kirim ulang atau mulai obrolan baru.";
+      }
+
+      return jsonResponse(
+        {
+          error: friendlyMsg,
+          code,
+          upstreamStatus,
+          detail: String(result.error || "").slice(0, 240),
+          quota
+        },
+        outStatus,
+        corsHeaders
+      );
     }
 
     return jsonResponse({ text: result.text, model: result.model, quota }, 200, corsHeaders);

@@ -658,6 +658,47 @@ a.nav-item { text-decoration: none; min-height: 44px; }
   30% { transform: translateY(-3px) scale(1.06); opacity: 1; }
 }
 
+.msg-bot.msg-error {
+  border: 1px solid var(--danger);
+  background: var(--danger-soft);
+}
+.msg-bot.msg-error.msg-tail::before {
+  background: var(--danger-soft);
+}
+.msg-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.btn-retry-chat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--danger);
+  background: var(--surface);
+  color: var(--danger);
+  font-family: var(--font-sans);
+  font-size: 0.78125rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition), transform 0.14s ease;
+}
+.btn-retry-chat:hover:not(:disabled) {
+  background: var(--danger);
+  color: var(--danger-text);
+}
+.btn-retry-chat:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.btn-retry-chat:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .chat-input-bar {
   display: flex; align-items: flex-end; gap: var(--space-3); padding: var(--space-3) var(--space-6);
   padding-bottom: max(var(--space-3), env(safe-area-inset-bottom));

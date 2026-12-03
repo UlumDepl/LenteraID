@@ -69,13 +69,62 @@ window.LenteraEngine = (function () {
   }
 
   function getLocalGeminiKey() {
+    if (!isLocalDevHost()) return "";
     var env = window.LENTERA_ENV || {};
     return String(env.LOCAL_GEMINI_API_KEY || env.GEMINI_API_KEY || (CFG && CFG.LOCAL_GEMINI_API_KEY) || "").trim();
   }
 
   function getProxyUrl() {
     var env = window.LENTERA_ENV || {};
-    return String(env.ENGINE_PROXY_URL || (CFG && CFG.ENGINE_PROXY_URL) || "").trim();
+    var U = window.LenteraUtils;
+    var isLocal = isLocalDevHost();
+    var raw = String(env.ENGINE_PROXY_URL || (CFG && CFG.ENGINE_PROXY_URL) || "").trim();
+    var normalized = (U && typeof U.normalizeProxyUrl === "function")
+      ? U.normalizeProxyUrl(raw, isLocal)
+      : raw.replace(/\/+$/, "");
+    if (!normalized && !isLocal) {
+      normalized = (CFG && CFG.DEFAULT_PRODUCTION_PROXY_URL) || "https://lentera-id-worker.lenteraid.workers.dev";
+    }
+    return normalized;
+  }
+
+  function isSystemErrorMessage(msgObj) {
+    if (!msgObj || typeof msgObj !== "object") return true;
+    if (msgObj.isError === true || msgObj.failed === true || msgObj.role === "error" || msgObj.role === "system") return true;
+    var role = msgObj.role === "user" ? "user" : "bot";
+    var text = String(msgObj.text || "").trim();
+    if (!text) return true;
+    if (role !== "user" && window.LenteraUtils && typeof window.LenteraUtils.isSystemErrorText === "function") {
+      return window.LenteraUtils.isSystemErrorText(text);
+    }
+    return false;
+  }
+
+  function sanitizeHistoryForGemini(historyMessages) {
+    var MAX_CONTEXT_MESSAGES = 10;
+    var MAX_TOTAL_CHARS = 24000;
+    var cleaned = (Array.isArray(historyMessages) ? historyMessages : [])
+      .filter(function (m) { return !isSystemErrorMessage(m); })
+      .slice(-MAX_CONTEXT_MESSAGES)
+      .map(function (m) {
+        return {
+          role: m.role === "user" ? "user" : "model",
+          parts: [{ text: String(m.text || "").trim().slice(0, 6000) }]
+        };
+      });
+
+    var normalized = normalizeContents(cleaned);
+    while (normalized.length > 1) {
+      var totalLen = normalized.reduce(function (sum, item) {
+        return sum + ((item.parts && item.parts[0] && item.parts[0].text) ? item.parts[0].text.length : 0);
+      }, 0);
+      if (totalLen <= MAX_TOTAL_CHARS) break;
+      normalized.shift();
+      while (normalized.length > 0 && normalized[0].role === "model") {
+        normalized.shift();
+      }
+    }
+    return normalized;
   }
 
   function enqueue(taskFn) {
@@ -464,9 +513,22 @@ window.LenteraEngine = (function () {
     throw new Error("Uji lokal Gemini gagal (" + detail + ")." + hint);
   }
 
+  async function getFreshIdToken(forceRefresh, fallbackToken) {
+    var fb = window.FirebaseBridge;
+    if (fb && typeof fb.getIdToken === "function") {
+      try {
+        var tok = await fb.getIdToken(Boolean(forceRefresh));
+        if (tok) return tok;
+      } catch (e) {}
+    }
+    return forceRefresh ? "" : String(fallbackToken || "");
+  }
+
   async function postToProxy(proxyUrl, idToken, model, payload, streamMode) {
     return await fetchWithTimeout(proxyUrl, {
       method: "POST",
+      mode: "cors",
+      credentials: "omit",
       headers: {
         "Content-Type": "application/json",
         "Authorization": "Bearer " + idToken
@@ -480,78 +542,70 @@ window.LenteraEngine = (function () {
   }
 
   function buildProxyError(status, data) {
-    var err = new Error((data && data.error) || ("Kendala peladen HTTP " + status + "."));
+    var msg = (data && data.error) || ("Kendala peladen HTTP " + status + ".");
+    var err = new Error(msg);
     err.status = status;
     err.code = (data && data.code) || "";
+    err.detail = (data && data.detail) || "";
+    err.upstreamStatus = (data && data.upstreamStatus) || 0;
     err.quota = (data && data.quota) || null;
     return err;
   }
 
-  async function callBackend(requestBody, idToken, onChunk) {
-    if (Date.now() < circuitOpenUntil) {
-      throw new Error("Layanan sedang memulihkan koneksi. Silakan coba beberapa detik lagi.");
-    }
-
-    var proxyUrl = getProxyUrl();
-    var localKey = getLocalGeminiKey();
-
-    if (!proxyUrl && isLocalDevHost() && localKey) {
-      return await callLocalGeminiDirect(requestBody, localKey, onChunk);
-    }
-
-    if (!proxyUrl) {
-      throw new Error((STR && STR.chat && STR.chat.serverNotConfigured) || "Peladen obrolan belum terhubung.");
-    }
-
-    if (!idToken) {
-      throw new Error((STR && STR.chat && STR.chat.needGoogle) || "Masuk dengan akun Google diperlukan.");
-    }
-
-    var preferredModel = (Array.isArray(CFG.ENGINE_MODELS) && CFG.ENGINE_MODELS[0]) || "gemini-2.5-flash-lite";
-    var isJsonRequest = Boolean(requestBody && requestBody.generationConfig && requestBody.generationConfig.responseMimeType === "application/json");
-    var wantStream = typeof onChunk === "function" && !isJsonRequest;
-    var preparedPayload = buildFastPayload(requestBody, "studio", preferredModel);
-
+  async function executeProxyRequest(proxyUrl, activeToken, preferredModel, preparedPayload, wantStream, onChunk) {
     var res;
     if (wantStream) {
       try {
-        res = await postToProxy(proxyUrl, idToken, preferredModel, preparedPayload, true);
-        var contentType = String(res.headers.get("Content-Type") || "").toLowerCase();
-        if (res.ok && contentType.indexOf("text/event-stream") !== -1 && res.body && typeof res.body.getReader === "function") {
-          var streamOutcome = await consumeSseResponse(res, onChunk, preferredModel);
-          if (streamOutcome.ok) {
-            consecutiveFailures = 0;
-            return {
-              text: streamOutcome.text,
-              quota: streamOutcome.quota || lastQuota,
-              model: streamOutcome.model || preferredModel
-            };
-          }
-        } else if (res.ok) {
-          var streamJson = await res.json().catch(function () { return {}; });
-          if (streamJson && streamJson.quota) lastQuota = streamJson.quota;
-          if (streamJson && streamJson.text) {
-            consecutiveFailures = 0;
-            return { text: streamJson.text, quota: streamJson.quota || null, model: streamJson.model || preferredModel };
-          }
-        } else {
-          var streamErrData = await res.json().catch(function () { return {}; });
-          if (streamErrData && streamErrData.quota) lastQuota = streamErrData.quota;
-          if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 413 || res.status === 429) {
-            throw buildProxyError(res.status, streamErrData);
-          }
+        res = await postToProxy(proxyUrl, activeToken, preferredModel, preparedPayload, true);
+      } catch (streamNetErr) {
+        var isAbort = streamNetErr && streamNetErr.name === "AbortError";
+        var netFail = new Error(isAbort
+          ? "Waktu tunggu balasan AI habis. Periksa koneksi lalu kirim ulang."
+          : "Tidak dapat terhubung ke peladen Lentera ID. Periksa koneksi internet Anda.");
+        netFail.status = 0;
+        netFail.code = isAbort ? "TIMEOUT" : "NETWORK_ERROR";
+        netFail.detail = streamNetErr ? (streamNetErr.message || String(streamNetErr)) : "";
+        throw netFail;
+      }
+
+      var contentType = String(res.headers.get("Content-Type") || "").toLowerCase();
+      if (res.ok && contentType.indexOf("text/event-stream") !== -1 && res.body && typeof res.body.getReader === "function") {
+        var streamOutcome = await consumeSseResponse(res, onChunk, preferredModel);
+        if (streamOutcome.ok) {
+          consecutiveFailures = 0;
+          return {
+            text: streamOutcome.text,
+            quota: streamOutcome.quota || lastQuota,
+            model: streamOutcome.model || preferredModel
+          };
         }
-      } catch (streamErr) {
-        if (streamErr && streamErr.status) throw streamErr;
+      } else if (res.ok) {
+        var streamJson = await res.json().catch(function () { return {}; });
+        if (streamJson && streamJson.quota) lastQuota = streamJson.quota;
+        if (streamJson && streamJson.text) {
+          consecutiveFailures = 0;
+          return { text: streamJson.text, quota: streamJson.quota || null, model: streamJson.model || preferredModel };
+        }
+      } else {
+        var streamErrData = await res.json().catch(function () { return {}; });
+        if (streamErrData && streamErrData.quota) lastQuota = streamErrData.quota;
+        throw buildProxyError(res.status, streamErrData);
       }
     }
 
     try {
-      res = await postToProxy(proxyUrl, idToken, preferredModel, preparedPayload, false);
+      res = await postToProxy(proxyUrl, activeToken, preferredModel, preparedPayload, false);
     } catch (netErr) {
       consecutiveFailures += 1;
       if (consecutiveFailures >= 4) circuitOpenUntil = Date.now() + 10000;
-      throw new Error("Tidak dapat terhubung ke peladen Lentera ID. Periksa koneksi internet Anda.");
+      var isTimeout = netErr && netErr.name === "AbortError";
+      var errObj = new Error(isTimeout
+        ? "Waktu tunggu balasan AI habis. Silakan kirim ulang."
+        : "Tidak dapat terhubung ke peladen Lentera ID. Periksa koneksi internet Anda.");
+      errObj.status = 0;
+      errObj.code = isTimeout ? "TIMEOUT" : "NETWORK_ERROR";
+      errObj.detail = netErr ? (netErr.message || String(netErr)) : "";
+      throw errObj;
     }
 
     var data = await res.json().catch(function () { return {}; });
@@ -566,11 +620,71 @@ window.LenteraEngine = (function () {
     }
 
     if (!data.text) {
-      throw new Error("Peladen mengembalikan jawaban kosong. Silakan kirim ulang.");
+      var emptyErr = new Error("Peladen mengembalikan jawaban kosong. Silakan kirim ulang.");
+      emptyErr.status = 502;
+      emptyErr.code = "EMPTY_RESPONSE";
+      throw emptyErr;
     }
 
     consecutiveFailures = 0;
     return { text: data.text, quota: data.quota || null, model: data.model || preferredModel };
+  }
+
+  async function callBackend(requestBody, idToken, onChunk) {
+    if (Date.now() < circuitOpenUntil) {
+      var cbErr = new Error("Layanan sedang memulihkan koneksi. Silakan coba beberapa detik lagi.");
+      cbErr.status = 503;
+      cbErr.code = "CIRCUIT_OPEN";
+      throw cbErr;
+    }
+
+    var proxyUrl = getProxyUrl();
+    var localKey = getLocalGeminiKey();
+
+    if (!proxyUrl && isLocalDevHost() && localKey) {
+      return await callLocalGeminiDirect(requestBody, localKey, onChunk);
+    }
+
+    if (!proxyUrl) {
+      var cfgErr = new Error((STR && STR.chat && STR.chat.serverNotConfigured) || "Peladen obrolan belum terhubung.");
+      cfgErr.status = 500;
+      cfgErr.code = "PROXY_NOT_CONFIGURED";
+      throw cfgErr;
+    }
+
+    var activeToken = String(idToken || "").trim();
+    if (!activeToken) {
+      activeToken = await getFreshIdToken(false, "");
+    }
+    if (!activeToken) {
+      var authErr = new Error((STR && STR.chat && STR.chat.needGoogle) || "Masuk dengan akun Google diperlukan.");
+      authErr.status = 401;
+      authErr.code = "AUTH_REQUIRED";
+      throw authErr;
+    }
+
+    var preferredModel = (Array.isArray(CFG.ENGINE_MODELS) && CFG.ENGINE_MODELS[0]) || "gemini-2.5-flash-lite";
+    var isJsonRequest = Boolean(requestBody && requestBody.generationConfig && requestBody.generationConfig.responseMimeType === "application/json");
+    var wantStream = typeof onChunk === "function" && !isJsonRequest;
+    var preparedPayload = buildFastPayload(requestBody, "studio", preferredModel);
+
+    try {
+      return await executeProxyRequest(proxyUrl, activeToken, preferredModel, preparedPayload, wantStream, onChunk);
+    } catch (err) {
+      var shouldRefreshToken = Boolean(
+        err &&
+        (err.status === 401 || err.status === 403) &&
+        err.code !== "USER_BLOCKED" &&
+        err.code !== "CORS_ORIGIN_DENIED"
+      );
+      if (shouldRefreshToken) {
+        var refreshedToken = await getFreshIdToken(true, "");
+        if (refreshedToken) {
+          return await executeProxyRequest(proxyUrl, refreshedToken, preferredModel, preparedPayload, wantStream, onChunk);
+        }
+      }
+      throw err;
+    }
   }
 
   function cleanOutputText(text) {
@@ -622,29 +736,30 @@ window.LenteraEngine = (function () {
     return { text: mainText, suggestions: validSuggestions };
   }
 
-  async function sendChat(historyMessages, idToken, subjectId, onChunk, toneMode) {
-    var recent = (historyMessages || []).slice(-10);
-    var lastUserMsg = recent.length ? recent[recent.length - 1].text : "";
-    var prevContextMsg = recent.length > 1 ? recent[recent.length - 2].text : "";
+  async function sendChat(historyMessages, idToken, subjectId, onChunk, toneMode, sessionId) {
+    var contents = sanitizeHistoryForGemini(historyMessages);
+    if (!contents.length) {
+      var emptyErr = new Error("Pesan obrolan kosong.");
+      emptyErr.status = 400;
+      emptyErr.code = "EMPTY_CONTENTS";
+      throw emptyErr;
+    }
+
+    var lastUserMsg = contents.length ? contents[contents.length - 1].parts[0].text : "";
+    var prevContextMsg = contents.length > 1 ? contents[contents.length - 2].parts[0].text : "";
     var selectedTone = toneMode === "baku" ? "baku" : "santai";
     var cacheKey = [
       "chat",
+      String(sessionId || "default"),
       "indonesia",
       selectedTone,
-      recent.length,
+      contents.length,
       String(prevContextMsg).trim().toLowerCase().slice(0, 60),
       String(lastUserMsg).trim().toLowerCase().slice(0, 120)
     ].join(":");
 
     var cached = getCached(cacheKey);
     if (cached) return { text: cached, quota: lastQuota, fromCache: true };
-
-    var contents = normalizeContents(recent.map(function (m) {
-      return {
-        role: m.role === "user" ? "user" : "model",
-        parts: [{ text: String(m.text || "") }]
-      };
-    }));
 
     var toneInstruction = selectedTone === "baku"
       ? "Gunakan ragam bahasa baku yang lebih formal, sistematis, dan terstruktur. Ketepatan materi dan kaidah EYD V/KBBI tetap sama."

@@ -97,6 +97,92 @@ window.LenteraUtils = (function () {
     return true;
   }
 
+  var SYSTEM_ERROR_PATTERNS = [
+    /^terjadi kendala pada layanan/i,
+    /^maaf,\s*aku lagi sulit terhubung/i,
+    /^tidak dapat terhubung ke peladen/i,
+    /^kendala peladen http/i,
+    /^peladen (obrolan belum terhubung|mengembalikan jawaban kosong)/i,
+    /^layanan sedang (sangat padat|memulihkan koneksi|sibuk)/i,
+    /^batas kuota pesan per jam/i,
+    /^silakan masuk dengan akun google/i,
+    /^sesi masuk (telah berakhir|belum siap)/i,
+    /^uji lokal gemini gagal/i,
+    /^gagal (memeriksa status akun|mengirim pesan)/i,
+    /^waktu tunggu habis/i,
+    /^format permintaan tidak valid/i,
+    /^struktur permintaan tidak lengkap/i
+  ];
+
+  function isSystemErrorText(text) {
+    var s = String(text === null || typeof text === "undefined" ? "" : text).trim();
+    if (!s) return false;
+    for (var i = 0; i < SYSTEM_ERROR_PATTERNS.length; i++) {
+      if (SYSTEM_ERROR_PATTERNS[i].test(s)) return true;
+    }
+    return false;
+  }
+
+  function sanitizeChatMessages(messages, maxCount) {
+    var limit = Math.max(1, Number(maxCount) || 80);
+    var raw = Array.isArray(messages) ? messages : [];
+    var cleaned = [];
+    var seenIds = Object.create(null);
+
+    for (var i = 0; i < raw.length; i++) {
+      var m = raw[i];
+      if (!m || typeof m !== "object") continue;
+      if (m.isError === true || m.failed === true || m.role === "error" || m.role === "system") continue;
+      var role = m.role === "user" ? "user" : "bot";
+      var text = String(m.text === null || typeof m.text === "undefined" ? "" : m.text).trim().slice(0, 8000);
+      if (!text) continue;
+      if (role === "bot" && isSystemErrorText(text)) continue;
+
+      var msgId = typeof m.id === "string" && m.id.trim() ? m.id.trim().slice(0, 80) : "";
+      if (msgId) {
+        if (seenIds[msgId]) continue;
+        seenIds[msgId] = true;
+      }
+
+      var prev = cleaned.length ? cleaned[cleaned.length - 1] : null;
+      if (prev && prev.role === role && prev.text === text) continue;
+
+      var entry = {
+        role: role,
+        text: text,
+        time: String(m.time || "").slice(0, 20)
+      };
+      if (msgId) entry.id = msgId;
+      cleaned.push(entry);
+    }
+
+    return cleaned.slice(-limit);
+  }
+
+  function isLocalHostname(hostname) {
+    var h = String(hostname || "").toLowerCase();
+    if (!h) return true;
+    if (h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "0.0.0.0") return true;
+    if (/\.local$/i.test(h)) return true;
+    if (/^192\.168\.\d+\.\d+$/.test(h)) return true;
+    if (/^10\.\d+\.\d+\.\d+$/.test(h)) return true;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(h)) return true;
+    return false;
+  }
+
+  function normalizeProxyUrl(rawUrl, allowLocal) {
+    var s = String(rawUrl || "").trim().replace(/\/+$/, "");
+    if (!s) return "";
+    if (/^https:\/\/[^\s/$.?#].[^\s]*$/i.test(s)) {
+      if (!allowLocal && /^https:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(s)) return "";
+      return s;
+    }
+    if (allowLocal && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/.*)?$/i.test(s)) {
+      return s;
+    }
+    return "";
+  }
+
   return {
     safeJsonParse: safeJsonParse,
     readStorage: readStorage,
@@ -106,13 +192,24 @@ window.LenteraUtils = (function () {
     formatRelativeTime: formatRelativeTime,
     escapeHtml: escapeHtml,
     createEl: createEl,
-    drawSpriteCanvas: drawSpriteCanvas
+    drawSpriteCanvas: drawSpriteCanvas,
+    isSystemErrorText: isSystemErrorText,
+    sanitizeChatMessages: sanitizeChatMessages,
+    isLocalHostname: isLocalHostname,
+    normalizeProxyUrl: normalizeProxyUrl
   };
 })();
 
 (function () {
   var ENV = window.LENTERA_ENV || {};
   var FB_CFG = ENV.FIREBASE_CONFIG || {};
+  var U = window.LenteraUtils;
+  var isLocal = U ? U.isLocalHostname(window.location.hostname) : false;
+  var DEFAULT_PROD_PROXY_URL = "https://lentera-id-worker.lenteraid.workers.dev";
+  var resolvedProxyUrl = U ? U.normalizeProxyUrl(ENV.ENGINE_PROXY_URL, isLocal) : String(ENV.ENGINE_PROXY_URL || "").trim();
+  if (!resolvedProxyUrl && !isLocal) {
+    resolvedProxyUrl = DEFAULT_PROD_PROXY_URL;
+  }
 
   window.LENTERA_CONFIG = {
     MAX_REQUESTS_PER_HOUR: 20,
@@ -129,8 +226,9 @@ window.LenteraUtils = (function () {
     CACHE_TTL_MS: 300000,
     ADMIN_SESSION_TIMEOUT_MS: 1800000,
 
-    ENGINE_PROXY_URL: String(ENV.ENGINE_PROXY_URL || "").trim(),
-    LOCAL_GEMINI_API_KEY: String(ENV.LOCAL_GEMINI_API_KEY || ENV.GEMINI_API_KEY || "").trim(),
+    DEFAULT_PRODUCTION_PROXY_URL: DEFAULT_PROD_PROXY_URL,
+    ENGINE_PROXY_URL: resolvedProxyUrl,
+    LOCAL_GEMINI_API_KEY: isLocal ? String(ENV.LOCAL_GEMINI_API_KEY || ENV.GEMINI_API_KEY || "").trim() : "",
 
     ADMIN_EMAILS: [
       "ultimatecoding2@gmail.com",
@@ -345,43 +443,297 @@ window.LenteraStore = (function () {
   var U = window.LenteraUtils;
   var CHATS_PREFIX = "lenteraid_chats_v6_";
   var CHAT_UID_PREFIX = "lenteraid_chat_history_";
-  function sanitizeSessions(sessions) {
-    return (Array.isArray(sessions) ? sessions : []).slice(0, 30).map(function (s) {
-      if (!s || typeof s !== "object") return null;
-      return {
-        id: String(s.id || ""),
-        title: String(s.title || "Obrolan Baru").slice(0, 120),
-        subject: "indonesia",
-        messages: Array.isArray(s.messages) ? s.messages.slice(-80) : [],
-        updatedAt: Number(s.updatedAt) || Date.now()
-      };
-    }).filter(function (s) { return s && s.id; });
+  var INDEX_PREFIX = "lenteraid_chat_index_v2_";
+  var SESSION_PREFIX = "lenteraid_chat_sess_v2_";
+  var ACTIVE_PREFIX = "lenteraid_chat_active_v2_";
+  var MIGRATED_PREFIX = "lenteraid_chat_migrated_v2_";
+  var MAX_SESSIONS = 30;
+
+  function cleanOwner(ownerKey) {
+    return String(ownerKey || "guest").trim().replace(/[^a-zA-Z0-9_@.-]/g, "_") || "guest";
   }
+
+  function cleanSessionId(sessionId) {
+    return String(sessionId || "").trim().slice(0, 128);
+  }
+
+  function sessionStorageKey(ownerKey, sessionId) {
+    return SESSION_PREFIX + cleanOwner(ownerKey) + "_" + cleanSessionId(sessionId);
+  }
+
+  function sanitizeSingleSession(s) {
+    if (!s || typeof s !== "object") return null;
+    var id = cleanSessionId(s.id || s.sessionId || s.threadId);
+    if (!id) return null;
+    var msgs = U && typeof U.sanitizeChatMessages === "function"
+      ? U.sanitizeChatMessages(s.messages, 80)
+      : (Array.isArray(s.messages) ? s.messages.slice(-80) : []);
+    var updatedAt = Math.floor(Number(s.updatedAt) || Date.now());
+    var createdAt = Math.floor(Number(s.createdAt) || updatedAt);
+    return {
+      id: id,
+      title: String(s.title || "Obrolan Baru").slice(0, 120),
+      subject: "indonesia",
+      messages: msgs,
+      updatedAt: updatedAt,
+      createdAt: createdAt
+    };
+  }
+
+  function sanitizeSessions(sessions) {
+    var byId = Object.create(null);
+    (Array.isArray(sessions) ? sessions : []).forEach(function (raw) {
+      var clean = sanitizeSingleSession(raw);
+      if (!clean) return;
+      var prev = byId[clean.id];
+      if (!prev || clean.messages.length > prev.messages.length ||
+          (clean.messages.length === prev.messages.length && clean.updatedAt > prev.updatedAt)) {
+        byId[clean.id] = clean;
+      }
+    });
+    return Object.keys(byId)
+      .map(function (k) { return byId[k]; })
+      .sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); })
+      .slice(0, MAX_SESSIONS);
+  }
+
+  function toMeta(s) {
+    return {
+      id: s.id,
+      title: s.title,
+      subject: "indonesia",
+      updatedAt: s.updatedAt,
+      createdAt: s.createdAt
+    };
+  }
+
+  function readIndex(ownerKey) {
+    var raw = U.readStorage(localStorage, INDEX_PREFIX + cleanOwner(ownerKey), []);
+    if (!Array.isArray(raw)) return [];
+    var seen = Object.create(null);
+    return raw.map(function (item) {
+      if (!item || typeof item !== "object") return null;
+      var id = cleanSessionId(item.id);
+      if (!id || seen[id]) return null;
+      seen[id] = true;
+      var updatedAt = Math.floor(Number(item.updatedAt) || Date.now());
+      return {
+        id: id,
+        title: String(item.title || "Obrolan Baru").slice(0, 120),
+        subject: "indonesia",
+        updatedAt: updatedAt,
+        createdAt: Math.floor(Number(item.createdAt) || updatedAt)
+      };
+    }).filter(Boolean).slice(0, MAX_SESSIONS);
+  }
+
+  function writeIndex(ownerKey, metas) {
+    var list = (Array.isArray(metas) ? metas : [])
+      .slice()
+      .sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); })
+      .slice(0, MAX_SESSIONS);
+    U.writeStorage(localStorage, INDEX_PREFIX + cleanOwner(ownerKey), list);
+    return list;
+  }
+
+  function looksLikeFlatMessageArray(arr) {
+    if (!Array.isArray(arr) || arr.length === 0) return false;
+    var hasMsgShape = false;
+    for (var i = 0; i < arr.length; i++) {
+      var item = arr[i];
+      if (!item || typeof item !== "object") continue;
+      if (item.id || item.sessionId || item.threadId || Array.isArray(item.messages)) return false;
+      if (typeof item.text === "string" || item.role === "user" || item.role === "bot" || item.role === "model") {
+        hasMsgShape = true;
+      }
+    }
+    return hasMsgShape;
+  }
+
+  function deriveTitleFromMessages(msgs) {
+    for (var i = 0; i < msgs.length; i++) {
+      if (msgs[i] && msgs[i].role === "user" && msgs[i].text) {
+        var t = String(msgs[i].text).trim();
+        return t.length > 36 ? t.slice(0, 36) + "..." : t;
+      }
+    }
+    return "Obrolan Sebelumnya";
+  }
+
+  function convertLegacyPayloadToSessions(raw) {
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    if (looksLikeFlatMessageArray(raw)) {
+      var cleanedMsgs = U && typeof U.sanitizeChatMessages === "function"
+        ? U.sanitizeChatMessages(raw, 80)
+        : raw.slice(-80);
+      if (!cleanedMsgs.length) return [];
+      var ts = Date.now();
+      return [{
+        id: "chat_legacy_" + ts,
+        title: deriveTitleFromMessages(cleanedMsgs),
+        subject: "indonesia",
+        messages: cleanedMsgs,
+        updatedAt: ts,
+        createdAt: ts
+      }];
+    }
+    return sanitizeSessions(raw);
+  }
+
+  function migrateLegacyIfNeeded(ownerKey, legacyKey) {
+    var owner = cleanOwner(ownerKey);
+    var flagKey = MIGRATED_PREFIX + owner;
+    if (U.readStorage(localStorage, flagKey, "") === "1") return;
+
+    var existingIndex = readIndex(owner);
+    var collected = [];
+    var legacyStorageKeys = [
+      CHAT_UID_PREFIX + ownerKey,
+      CHAT_UID_PREFIX + owner,
+      CHATS_PREFIX + ownerKey,
+      CHATS_PREFIX + owner
+    ];
+    if (legacyKey && legacyKey !== ownerKey) {
+      legacyStorageKeys.push(CHATS_PREFIX + legacyKey);
+      legacyStorageKeys.push(CHAT_UID_PREFIX + legacyKey);
+    }
+    if (owner !== "guest") {
+      legacyStorageKeys.push("lenteraid_chat_history");
+      legacyStorageKeys.push("lenteraid_chat_messages");
+    }
+
+    var seenLegacyKeys = Object.create(null);
+    legacyStorageKeys.forEach(function (k) {
+      if (!k || seenLegacyKeys[k]) return;
+      seenLegacyKeys[k] = true;
+      var parsed = U.readStorage(localStorage, k, null);
+      if (Array.isArray(parsed) && parsed.length) {
+        collected = collected.concat(convertLegacyPayloadToSessions(parsed));
+      }
+      U.removeStorage(localStorage, k);
+    });
+
+    if (collected.length) {
+      var existingFull = existingIndex.map(function (meta) {
+        return getChatSessionById(owner, meta.id) || Object.assign({}, meta, { messages: [] });
+      });
+      var merged = sanitizeSessions(existingFull.concat(collected));
+      saveAllSessionsIsolated(owner, merged);
+    }
+
+    U.writeStorage(localStorage, flagKey, "1");
+  }
+
+  function getChatSessionById(ownerKey, sessionId) {
+    var id = cleanSessionId(sessionId);
+    if (!id) return null;
+    var parsed = U.readStorage(localStorage, sessionStorageKey(ownerKey, id), null);
+    return sanitizeSingleSession(parsed);
+  }
+
+  function saveChatSessionById(ownerKey, session) {
+    var clean = sanitizeSingleSession(session);
+    if (!clean) return null;
+    var owner = cleanOwner(ownerKey);
+    U.writeStorage(localStorage, sessionStorageKey(owner, clean.id), clean);
+    var index = readIndex(owner).filter(function (m) { return m.id !== clean.id; });
+    index.unshift(toMeta(clean));
+    writeIndex(owner, index);
+    return clean;
+  }
+
+  function deleteChatSessionById(ownerKey, sessionId) {
+    var id = cleanSessionId(sessionId);
+    if (!id) return;
+    var owner = cleanOwner(ownerKey);
+    U.removeStorage(localStorage, sessionStorageKey(owner, id));
+    var index = readIndex(owner).filter(function (m) { return m.id !== id; });
+    writeIndex(owner, index);
+    if (getActiveSessionId(owner) === id) {
+      U.removeStorage(localStorage, ACTIVE_PREFIX + owner);
+    }
+  }
+
+  function saveAllSessionsIsolated(ownerKey, sessions) {
+    var owner = cleanOwner(ownerKey);
+    var cleanList = sanitizeSessions(sessions);
+    var prevIndex = readIndex(owner);
+    var nextIds = Object.create(null);
+
+    cleanList.forEach(function (sess) {
+      nextIds[sess.id] = true;
+      U.writeStorage(localStorage, sessionStorageKey(owner, sess.id), sess);
+    });
+
+    prevIndex.forEach(function (meta) {
+      if (!nextIds[meta.id]) {
+        U.removeStorage(localStorage, sessionStorageKey(owner, meta.id));
+      }
+    });
+
+    writeIndex(owner, cleanList.map(toMeta));
+    return cleanList;
+  }
+
+  function getActiveSessionId(ownerKey) {
+    var id = U.readStorage(localStorage, ACTIVE_PREFIX + cleanOwner(ownerKey), "");
+    return cleanSessionId(id);
+  }
+
+  function setActiveSessionId(ownerKey, sessionId) {
+    var id = cleanSessionId(sessionId);
+    var owner = cleanOwner(ownerKey);
+    if (!id) {
+      U.removeStorage(localStorage, ACTIVE_PREFIX + owner);
+      return;
+    }
+    U.writeStorage(localStorage, ACTIVE_PREFIX + owner, id);
+  }
+
+  function loadIsolatedSessions(ownerKey, legacyKey) {
+    var owner = cleanOwner(ownerKey);
+    migrateLegacyIfNeeded(ownerKey, legacyKey);
+    var index = readIndex(owner);
+    var sessions = [];
+    var indexDirty = false;
+
+    index.forEach(function (meta) {
+      var sess = getChatSessionById(owner, meta.id);
+      if (sess) {
+        sessions.push(sess);
+      } else {
+        sessions.push(Object.assign({}, meta, { messages: [] }));
+        indexDirty = true;
+      }
+    });
+
+    if (indexDirty && sessions.length) {
+      sessions.forEach(function (s) {
+        U.writeStorage(localStorage, sessionStorageKey(owner, s.id), s);
+      });
+    }
+    return sessions;
+  }
+
   return {
     getChatSessions: function (userKey) {
-      var parsed = U.readStorage(localStorage, CHATS_PREFIX + userKey, []);
-      return Array.isArray(parsed) ? parsed : [];
+      return loadIsolatedSessions(userKey || "guest", userKey || "guest");
     },
     saveChatSessions: function (userKey, sessions) {
-      U.writeStorage(localStorage, CHATS_PREFIX + userKey, sanitizeSessions(sessions));
+      saveAllSessionsIsolated(userKey || "guest", sessions);
     },
     getChatHistoryByUid: function (uid, legacyKey) {
       if (!uid) return [];
-      var parsed = U.readStorage(localStorage, CHAT_UID_PREFIX + uid, null);
-      if (Array.isArray(parsed)) return sanitizeSessions(parsed);
-      if (legacyKey) {
-        var legacy = U.readStorage(localStorage, CHATS_PREFIX + legacyKey, null);
-        if (Array.isArray(legacy) && legacy.length) {
-          var migrated = sanitizeSessions(legacy);
-          U.writeStorage(localStorage, CHAT_UID_PREFIX + uid, migrated);
-          return migrated;
-        }
-      }
-      return [];
+      return loadIsolatedSessions(uid, legacyKey);
     },
     saveChatHistoryByUid: function (uid, sessions) {
       if (!uid) return;
-      U.writeStorage(localStorage, CHAT_UID_PREFIX + uid, sanitizeSessions(sessions));
-    }
+      saveAllSessionsIsolated(uid, sessions);
+    },
+    getChatSessionById: getChatSessionById,
+    saveChatSessionById: saveChatSessionById,
+    deleteChatSessionById: deleteChatSessionById,
+    getActiveSessionId: getActiveSessionId,
+    setActiveSessionId: setActiveSessionId
   };
 })();

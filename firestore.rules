@@ -18,6 +18,15 @@ rules_version = '2';
 //   - bestQuizScore: int (0..100000), coins: int (0..50000)
 //   - lastActiveAt: int, currentActivity: string, createdAt, updatedAt: timestamp
 //
+// Subcollection: users/{userId}/chat_sessions/{sessionId}
+//   - uid: string (required, immutable, == userId)
+//   - id: string (required, immutable, == sessionId, 1..128 chars)
+//   - title: string (required, <= 120 chars)
+//   - subject: string (optional, <= 40 chars)
+//   - messages: list (required, <= 100 items)
+//   - updatedAt: int (required, >= 0)
+//   - createdAt: int | timestamp (optional, immutable if set)
+//
 // Subcollection: users/{userId}/chat_history/{sessionId}
 //   - uid: string (required, immutable, == userId)
 //   - id: string (required, immutable, 1..128 chars)
@@ -128,6 +137,11 @@ service cloud.firestore {
         && (!("createdAt" in data) || ((data.createdAt is int && data.createdAt >= 0) || data.createdAt is timestamp));
     }
 
+    function isValidChatSessionForId(userId, sessionId) {
+      return isValidChatSession(userId)
+        && request.resource.data.id == sessionId;
+    }
+
     match /admins/{adminEmail} {
       allow get: if isSignedIn()
         && request.auth.token.email is string
@@ -173,7 +187,27 @@ service cloud.firestore {
 
       allow delete: if isAdmin();
 
-      // Riwayat obrolan AI persisten per pengguna
+      // Sesi obrolan AI terisolasi per pengguna
+      match /chat_sessions/{sessionId} {
+        allow read: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn()
+          && request.auth.uid == userId
+          && isNotBlocked()
+          && isValidChatSessionForId(userId, sessionId);
+
+        allow update: if isSignedIn()
+          && request.auth.uid == userId
+          && isNotBlocked()
+          && isValidChatSessionForId(userId, sessionId)
+          && (!("uid" in resource.data) || request.resource.data.uid == resource.data.uid)
+          && (!("id" in resource.data) || request.resource.data.id == resource.data.id)
+          && (!("createdAt" in resource.data) || ("createdAt" in request.resource.data && request.resource.data.createdAt == resource.data.createdAt));
+
+        allow delete: if isSignedIn() && request.auth.uid == userId;
+      }
+
+      // Riwayat obrolan AI persisten per pengguna (legacy migration)
       match /chat_history/{sessionId} {
         allow read: if isSignedIn() && request.auth.uid == userId;
 

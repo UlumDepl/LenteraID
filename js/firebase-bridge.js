@@ -970,40 +970,85 @@ window.FirebaseBridge = (function () {
     });
   }
 
-  // === Riwayat Obrolan Persisten per UID (users/{uid}/chat_history) ===
+  // === Riwayat Obrolan Persisten per UID & SessionId (users/{uid}/chat_sessions/{sessionId}) ===
   function normalizeChatSessionDoc(uid, session) {
     if (!session || typeof session !== "object" || !session.id) return null;
-    var msgs = Array.isArray(session.messages) ? session.messages.slice(-80).map(function (m) {
-      return {
-        role: m && m.role === "user" ? "user" : "bot",
-        text: String((m && m.text) || "").slice(0, 8000),
-        time: String((m && m.time) || "").slice(0, 20)
-      };
-    }) : [];
-    return {
+    var U = window.LenteraUtils;
+    var msgs = (U && typeof U.sanitizeChatMessages === "function")
+      ? U.sanitizeChatMessages(session.messages, 80)
+      : (Array.isArray(session.messages) ? session.messages.slice(-80).map(function (m) {
+          return {
+            role: m && m.role === "user" ? "user" : "bot",
+            text: String((m && m.text) || "").slice(0, 8000),
+            time: String((m && m.time) || "").slice(0, 20)
+          };
+        }) : []);
+    var updatedAt = Math.floor(Number(session.updatedAt) || Date.now());
+    var doc = {
       uid: uid,
-      id: String(session.id).slice(0, 80),
+      id: String(session.id).slice(0, 128),
       title: String(session.title || "Obrolan Baru").slice(0, 120),
       subject: "indonesia",
       messages: msgs,
-      updatedAt: Math.floor(Number(session.updatedAt) || Date.now())
+      updatedAt: updatedAt
     };
+    if (typeof session.createdAt === "number" && isFinite(session.createdAt) && session.createdAt >= 0) {
+      doc.createdAt = Math.floor(session.createdAt);
+    } else if (session.createdAt && typeof session.createdAt.toMillis === "function") {
+      doc.createdAt = session.createdAt;
+    } else {
+      doc.createdAt = updatedAt;
+    }
+    return doc;
   }
 
   async function loadChatHistory(uid) {
     if (!init() || !uid || !auth.currentUser || auth.currentUser.uid !== uid) return [];
+    var sessionsMap = Object.create(null);
+
     try {
-      var snap = await db.collection("users").doc(uid).collection("chat_history")
+      var snap = await db.collection("users").doc(uid).collection("chat_sessions")
         .orderBy("updatedAt", "desc")
         .limit(30)
         .get();
-      return snap.docs.map(function (d) {
+      snap.docs.forEach(function (d) {
         var data = d.data() || {};
-        return normalizeChatSessionDoc(uid, Object.assign({}, data, { id: data.id || d.id }));
-      }).filter(Boolean);
+        var normalized = normalizeChatSessionDoc(uid, Object.assign({}, data, { id: data.id || d.id }));
+        if (normalized) sessionsMap[normalized.id] = normalized;
+      });
     } catch (e) {
-      return [];
+      console.warn("[LenteraFirebase] Gagal memuat chat_sessions:", e && (e.code || e.message));
     }
+
+    // Migrasi satu kali dari koleksi lama chat_history -> chat_sessions tanpa menghapus data valid pengguna
+    try {
+      var legacySnap = await db.collection("users").doc(uid).collection("chat_history")
+        .orderBy("updatedAt", "desc")
+        .limit(30)
+        .get();
+      if (!legacySnap.empty) {
+        for (var i = 0; i < legacySnap.docs.length; i++) {
+          var ld = legacySnap.docs[i];
+          var ldata = ld.data() || {};
+          var migrated = normalizeChatSessionDoc(uid, Object.assign({}, ldata, { id: ldata.id || ld.id }));
+          if (!migrated || !migrated.messages.length) continue;
+          if (!sessionsMap[migrated.id]) {
+            sessionsMap[migrated.id] = migrated;
+            var savedOk = await saveChatSession(uid, migrated);
+            if (savedOk) {
+              ld.ref.delete().catch(function () {});
+            }
+          }
+        }
+      }
+    } catch (legacyErr) {
+      // Abaikan bila tidak ada izin/dokumen lama
+    }
+
+    return Object.keys(sessionsMap)
+      .map(function (k) { return sessionsMap[k]; })
+      .sort(function (a, b) { return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0); })
+      .slice(0, 30);
   }
 
   async function saveChatSession(uid, session) {
@@ -1011,21 +1056,29 @@ window.FirebaseBridge = (function () {
     var docData = normalizeChatSessionDoc(uid, session);
     if (!docData) return false;
     try {
-      await db.collection("users").doc(uid).collection("chat_history").doc(docData.id).set(docData);
+      var ref = db.collection("users").doc(uid).collection("chat_sessions").doc(docData.id);
+      await ref.set(docData);
       return true;
     } catch (e) {
+      console.warn("[LenteraFirebase] Gagal menyimpan sesi chat ke chat_sessions:", e && (e.code || e.message));
       return false;
     }
   }
 
   async function deleteChatSession(uid, sessionId) {
     if (!init() || !uid || !sessionId || !auth.currentUser || auth.currentUser.uid !== uid) return false;
+    var cleanId = String(sessionId).slice(0, 128);
+    var ok = false;
+    try {
+      await db.collection("users").doc(uid).collection("chat_sessions").doc(cleanId).delete();
+      ok = true;
+    } catch (e) {
+      console.warn("[LenteraFirebase] Gagal menghapus sesi dari chat_sessions:", e && (e.code || e.message));
+    }
     try {
       await db.collection("users").doc(uid).collection("chat_history").doc(String(sessionId).slice(0, 80)).delete();
-      return true;
-    } catch (e) {
-      return false;
-    }
+    } catch (e2) {}
+    return ok;
   }
 
   async function resumeRoomSession(roomCode, uid) {
